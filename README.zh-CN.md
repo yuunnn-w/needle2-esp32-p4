@@ -50,7 +50,7 @@ $ curl http://192.168.0.126:8080/v1/chat/completions \
 ## 需要的东西
 
 - 一块带 PSRAM 的 ESP32-P4。开发用的是 Waveshare ESP32-P4-Module-DEV-KIT（16 MB flash、32 MB PSRAM）。`sdkconfig.defaults` 把 PSRAM 设为 HEX 250 MHz，这是这颗器件支持的最高档：同一块板子上实测，比 80 MHz 值三成的解码速度，从 250 降到 200 MHz 要损失 4%（曲线在 `docs/benchmarks.zh-CN.md`）。
-- 针对 `esp32p4` 的 ESP-IDF v6.1.x（用 `eim` 安装），以及一个带 `esptool` 和 `esp_idf_monitor` 的 Python，用来烧录和看控制台。
+- 针对 `esp32p4` 的 ESP-IDF v6.1.1（用 `eim` 安装），以及一个带 `esptool` 和 `esp_idf_monitor` 的 Python，用来烧录和看控制台。CI 也钉在这个版本：同一个次版本的新补丁会编出更大的二级 bootloader，放在分区表标准偏移（0x8000）前面就装不下了。想用更新的 IDF，就把 `CONFIG_PARTITION_TABLE_OFFSET`（以及 `partitions.csv` 里的 `nvs`）往后挪，然后整张分区表重新烧一遍。
 - 板子的网络来自模组上的 ESP32-C6，通过 SDIO 由 [ESP-Hosted](https://github.com/espressif/esp-hosted) 驱动，P4 本身没有射频。依赖写在 `main/idf_component.yml`。
 - PC 对照版本只需要任何支持 C99 的编译器。它能在 GCC（`-Wall -Wextra -Wshadow -Werror`，无告警）和 Visual Studio 下构建。整个项目里只有 `components/needle/port/esp32p4/` 与指令集有关，引擎本身是不含平台头文件的纯 C，可以在 PC 上原样编译运行。
 

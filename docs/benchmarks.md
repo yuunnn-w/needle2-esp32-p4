@@ -28,6 +28,8 @@ One thing to know when re-running a comparison build: CMake keeps the value a bu
 
 A fresh clone does reproduce the configuration these numbers were measured with: `sdkconfig.defaults` fixes the PSRAM mode, the cache-line size, the session and socket counts, and turns off ESP-Hosted's pin presets for Espressif's own P4 boards, because this module is not one of them. A build made from a clean clone was flashed and answered the request matrix and the conversation test exactly as the captures here do (`clean_clone_run.txt`).
 
+The toolchain matters for one thing worth knowing before a build fails mysteriously: CI pins ESP-IDF to v6.1.1, the version everything here was measured with. A newer patch of the same minor release builds a larger second-stage bootloader, and at the standard partition-table offset (0x8000) it no longer fits - the build stops with `Bootloader binary size … is too large for partition table offset`. Moving `CONFIG_PARTITION_TABLE_OFFSET` and `nvs` in `partitions.csv` later is the way to accept a newer IDF; it changes the flash map, so the whole device has to be re-flashed.
+
 ## Measured numbers
 
 | case | result | source |

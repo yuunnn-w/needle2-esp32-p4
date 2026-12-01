@@ -42,9 +42,13 @@ jobs:
         run: echo "v=$(cat VERSION)" >> "$GITHUB_OUTPUT"
 
       - name: Build with ESP-IDF
+        # Pinned to the version this project is developed and measured with: a
+        # newer patch of the same minor release builds a bigger second-stage
+        # bootloader, which no longer fits ahead of the partition table at its
+        # standard offset (0x8000) - see docs/benchmarks.md, "Reproducing it".
         uses: espressif/esp-idf-ci-action@v1
         with:
-          esp_idf_version: v6.1
+          esp_idf_version: v6.1.1
           target: esp32p4
           path: .
           command: idf.py build

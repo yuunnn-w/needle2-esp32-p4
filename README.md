@@ -50,7 +50,7 @@ Every number here was measured on this board; `docs/benchmarks.md` names the fil
 ## Requirements
 
 - An ESP32-P4 with PSRAM. Developed on the Waveshare ESP32-P4-Module-DEV-KIT (16 MB flash, 32 MB PSRAM). `sdkconfig.defaults` sets the PSRAM to HEX 250 MHz, the top setting the part supports: measured against 80 MHz on the same board that is worth 30% of the decode speed, and going down from 250 to 200 MHz costs 4% (`docs/benchmarks.md` carries the curve).
-- ESP-IDF v6.1.x for `esp32p4` (installed with `eim`), plus a Python with `esptool` and `esp_idf_monitor`.
+- ESP-IDF v6.1.1 for `esp32p4` (installed with `eim`), plus a Python with `esptool` and `esp_idf_monitor`. CI is pinned to that version: a newer patch of the same minor release builds a bigger second-stage bootloader, which does not fit ahead of the partition table at its standard offset (0x8000). If you want a newer IDF, move `CONFIG_PARTITION_TABLE_OFFSET` (and `nvs` in `partitions.csv`) and re-flash the whole map.
 - Wi-Fi comes from an ESP32-C6 on the module, driven over SDIO by [ESP-Hosted](https://github.com/espressif/esp-hosted); the P4 has no radio. The dependency is declared in `main/idf_component.yml`.
 - For the PC reference build: any C99 compiler. It builds with GCC (`-Wall -Wextra -Wshadow -Werror`, no warnings) and with Visual Studio. Only `components/needle/port/esp32p4/` is architecture-specific; the engine itself is plain C with no platform headers, so it runs unmodified on a PC.
 

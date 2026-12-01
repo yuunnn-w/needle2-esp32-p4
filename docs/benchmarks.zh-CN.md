@@ -28,6 +28,8 @@ python tools/pc_board_parity.py --host <board>:8080
 
 新克隆也能自己复现这里用的配置：`sdkconfig.defaults` 固定了 PSRAM 模式、缓存行大小、会话数和 socket 数，还关掉了 ESP-Hosted 为 Espressif 自家 P4 板准备的引脚预设——这块模组不是那些板子之一。用新克隆编译出的固件烧回板子后，请求矩阵和对话测试的结果和这里的记录一致（`clean_clone_run.txt`）。
 
+工具链有一件事值得在莫名其妙的编译失败之前知道：CI 把 ESP-IDF 钉在 v6.1.1，也就是这里所有测量用的那个版本。同一个次版本的新补丁会编出更大的二级 bootloader，放在分区表的默认偏移（0x8000）前面就装不下，构建会停在 `Bootloader binary size … is too large for partition table offset`。要接受更新的 IDF，就把 `CONFIG_PARTITION_TABLE_OFFSET` 和 `partitions.csv` 里的 `nvs` 往后挪；这会改变分区布局，所以整台设备要重新烧一遍。
+
 ## 实测数字
 
 | 场景 | 结果 | 记录 |
