@@ -128,7 +128,7 @@ data: {"id":"chatcmpl-73",…,"choices":[{"index":0,"delta":{"role":"assistant"}
 data: {"id":"chatcmpl-73",…,"delta":{"tool_call_text":"[{\"name\":\"set"}}…
 data: {"id":"chatcmpl-73",…,"delta":{"tool_calls":[{"id":"call_0",…}]},"finish_reason":"tool_calls"}]}
 data: {"id":"chatcmpl-73",…,"choices":[],"usage":{…},"confidence":0.9994,
-       "timings":{"first_token_ms":1836,"prefill_ms":1589,"decode_ms":2539,…}}
+       "timings":{"first_token_ms":1848,"prefill_ms":1600,"decode_ms":2553,…}}
 data: [DONE]
 ```
 
