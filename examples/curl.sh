@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The three endpoints, with curl. Point it at the board the firmware printed:
+# The endpoints, with curl - including the same question asked with
+# `"stream": true`. Point it at the board the firmware printed:
 #
 #   BOARD=192.168.0.126:8080 examples/curl.sh
 #
@@ -61,6 +62,22 @@ if [ "${SKIP_CONCURRENT:-0}" != "1" ]; then
     wait
     echo "both answered in $(( $(date +%s) - T0 )) s"
 fi
+
+# The same request asked with "stream": true. -N stops curl from buffering, so
+# the events print as they arrive; each answer is a run of `data:` lines ending
+# with [DONE]. The parts are shown here as they come off the wire, unmodified.
+echo "--- POST /v1/chat/completions, streamed"
+curl -sSN --max-time 90 "http://${BOARD}/v1/chat/completions" \
+     -H 'Content-Type: application/json' \
+     -d '{
+           "model": "needle2",
+           "max_tokens": 96,
+           "stream": true,
+           "messages": [
+             {"role": "user", "content": "dim the kitchen lights to 30 percent"}
+           ]
+         }' \
+  | sed -n 's/^data: /  chunk: /p' | sed -n '1,8p;$p'
 
 # One conversation in two requests, on one port. The second request carries the
 # first one's answer back as the assistant turn, so that port starts from the

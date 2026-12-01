@@ -13,6 +13,7 @@ TOKENS=24 tools/measure.sh                # 生成得越长，每个 Token 越�
 python tools/http_matrix.py --host <board>:8080 --rounds 5
 python tools/two_clients.py --host <board>
 python tools/multi_turn.py --host <board>           # 同一段对话分两次请求问同一个端口
+python tools/stream_check.py --host <board>:8080 --repeat 3  # 同一个回答，流式与非流式各问一遍
 python tools/pc_board_parity.py --host <board>:8080
 ```
 
@@ -40,12 +41,15 @@ python tools/pc_board_parity.py --host <board>:8080
 | 一次长回答（81 个 Token，缓存接近装满） | 127-128 ms/Token，7.8-7.9 Token/s | `two_lane_matrix_final.txt`（8080 上 5 轮、8081 上 3 轮，每次解码 10320-10347 ms） |
 | 一个短请求（16 个输入 Token + 23 个生成 Token） | 输入处理 1.6 s，生成 2.5 s | `two_lane_matrix_final.txt`、`ship_default_board.log` |
 | 同一轮对话的第二轮，接着这个端口已解码的 Token | 新加的 20 个输入 Token 花 3.0 秒，另外 39 个来自已解码的部分；这 59 个全部重新解码要 8.7 秒。两种方式得到的回答都是同样的 48 个 Token | `convcheck_shipped.txt` |
+| 同样的短请求，加上 `"stream": true` | 23 个 Token 分成 24 个事件发出，第一段文字在请求后 1.9-2.2 秒到达，生成慢 2.0%，输入处理没有变化 | `stream_cost_v020.txt` |
 | 上电到模型可用 | 2.15-2.21 s | `sessions_final_measure.log` |
 | 工具说明前缀只在启动时处理一次 | 9.7-9.9 s（105 个位置） | 每次启动的记录 |
 | 打开第二个模型实例 | 250 ms，并且是把已经处理好的前缀复制过去，不再重算一遍 | `sessions_final_measure.log` |
 | 归一化拆分改动之前 | 99-100 ms/Token | `measure_20261201_052918.log`、`measure_20261201_044033.log`、`measure_20261201_041955.log` |
 
 要比较改动，请看 12 个 Token 那一行：它包含缓存逐渐装满，真实请求就是这么做的。8 个 Token 更快只是因为要读的缓存位置更少。
+
+上面这些在 0.2.0 上又完整测了一遍（网络部分见 `acceptance_v020.txt`，串口部分见 `bench_convcheck_v020.txt`，都是一块板子、一次启动）：`!bench 12` 在同一次启动里报的是 1185 和 1201 ms（99-100 ms/Token，在下面说的逐次波动之内），请求矩阵在两个端口上的回答与 0.1.0 的记录一字不差，`!convcheck` 报 `same_ids=212/212 same_first_turn=1 same_answer=1`，两个客户端同时跑时各自 213 ms/Token，而 0.1.0 的记录里是 215——这在逐次波动的范围内，是同一个数——PC 与板子的回答还是同样的 94、159、292 个字符。流式、演示页、那 30 条不需要硬件的检查，改的都是服务器往外发送的方式，模型产出什么没有任何变化。把流式和普通的请求各发五遍再读内存，读数会回到原来的位置（`heap_after_streams_v020.txt`）：一段一段地发送不会留下占住不放的内存。
 
 ## 这些数字有多稳定
 
@@ -94,6 +98,25 @@ python tools/pc_board_parity.py --host <board>:8080
 来源：`convcheck_shipped.txt`。板子在同一次启动里把两条路各跑一遍，报的是 `same_ids=212/212 same_first_turn=1 same_answer=1`：两条路拿到的 Token 相同，回答也相同。不一样的是置信度，这里差 7e-3——它统计的是这次请求处理过的 Token，而接着上文回答的这一轮处理的输入 Token 更少，因此不能和从头解码的那一轮放在一起比。`docs/accuracy.zh-CN.md` 里也按精度的说法写了这一点。
 
 把一段回答重新编码，得到的 Token 和当初生成它用的并不是一回事：同一段助手文本重新编码成了 56 个 Token，而模型当初生成用的是 46 个。所以已记下的那轮助手内容是按文本对上、再用当初留下的 Token 接上去的；客户端改了回答，或者换个端口问，都拿不到复用，但答案照样正确：同样三条消息问一个没见过它的端口要 9.5 秒输入处理，问写下这段回答的那个端口只要 2.2 秒（`multi_turn_shipped.txt`）。
+
+## 流式输出的代价
+
+`"stream": true` 不改变模型产出什么，只改变客户端什么时候能看到。`tools/stream_check.py --host <board>:8080 --repeat 3` 把同一个问题用两种方式各问三遍，然后比对两边的结果；下面的表就是它报出来的（`stream_cost_v020.txt`）。问题是 16 个 Token，回答是 23 个 Token。
+
+| | 正常提问 | 加 `"stream": true` |
+|---|---|---|
+| 回答 | 94 个字符、一个解析好的调用、`CONF 0.9994` | 由 23 个片段拼回同样的 94 个字符、同样的调用、`CONF 0.9994` |
+| 输入处理 | 1597-1598 ms | 1598-1602 ms |
+| 生成 | 2501-2510 ms | 2550-2557 ms |
+| 客户端什么时候能开始读 | 4.1-4.2 秒之后，一次全给 | 1.9-2.2 秒之后，一个 Token 一个 Token 地给 |
+
+模型自己做的事在两列里完全一样，所以中位那次多出来的 50 ms（23 个 Token）就是“把回答送出去”的代价：每个 Token 约 2 ms，换来的是第一段文字早到两秒左右。`first_token_ms`（1846-1850 ms）是板子从开始生成那一刻算的，客户端的 1.9-2.2 秒还要加上请求在网络上来回的时间。`stream_check.py` 会在两个数相差超过一秒时报错——页面上显示的是客户端看到的数，接口里报的是板子自己的数，这条检查就是为了让它们能对上。
+
+调用块会发两遍，这是有意为之：一遍是它的字符（`delta.tool_call_text`），一遍是解析好的结构（`delta.tool_calls`，和 `finish_reason` 在同一个事件里）。字符是页面要一个字一个字打出来的东西，结构是程序拿去真正发起调用的东西。非流式的回答只带后一种，所以两条路对模型写了什么没有任何影响。
+
+最后一帧是 `[DONE]`，它后面必须再跟一个零长度的分块，因为那才是告诉 HTTP 正文结束的东西。少了它，回答已经完整到达，`curl` 还会在 `[DONE]` 之后继续读 60 秒。现在 `sse_done()` 两样都会发，`acceptance_v020.txt` 里那次请求自己就在 12 秒结束。页面读到 `[DONE]` 就停止读取，不再等连接关闭。
+
+客户端中途走掉也不用为剩下的部分付时间：下一个 Token 发送失败时生成就停在那里，板子在串口上报 `EVT stream stopped session=… after=… ms=…`。`stream_stopped_v020.txt` 就是这一对：同一个流式请求先完整取回（42 个事件），再在 3 秒时切断（8 个事件），板子随后停在第 11 个 Token，而不是把要求的 96 个跑完。
 
 ## 启动耗时
 

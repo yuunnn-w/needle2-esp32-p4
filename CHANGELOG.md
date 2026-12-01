@@ -4,6 +4,21 @@
 
 Version numbers are the ones the firmware reports: the boot banner (`app x.y.z`), `GET /health` → `app_version`, and `GET /v1/models`. The number lives in the `VERSION` file, and the release tag is `vx.y.z`.
 
+## 0.2.0 - 2026-12-01
+
+The answer comes out a piece at a time, and the board now serves a page you can talk to in a browser.
+
+New:
+
+- `POST /v1/chat/completions` accepts `"stream": true` and answers with `chat.completion.chunk` events over server-sent events: the model's reasoning as `delta.reasoning_content`, its text as `delta.content`, the call block as `delta.tool_call_text` while it is being written, then the parsed `tool_calls` with the reason the answer stopped, then the same `usage`, `confidence` and `timings` an ordinary reply carries plus `first_token_ms`. Put back together, a stream is character-for-character what the same request without `"stream"` returns - `tools/stream_check.py` asks the board both ways and fails if the text, the parsed calls, the token counts or the confidence differ, and it also fails if the events arrive in one burst instead of spread over time.
+- What that costs: for a 16-token question answered in 23 tokens, the first text reaches the client 1.9-2.2 s after the request (the board's own `first_token_ms` is 1846-1850 ms) and the rest arrives token by token; the whole answer still finishes in about the same 4.1-4.2 s. Sending costs 2.0% of the decode time - 50 ms over 23 tokens, about 2 ms per token - and nothing at all in prefill. The two sides of that measurement are in `docs/benchmarks.md`, from `stream_cost_v020.txt`.
+- A client that goes away stops the work: closing the tab drops the socket, the send fails, and generation ends there instead of running to the token limit for nobody. The board prints `EVT stream stopped session=… after=… ms=…`.
+- `GET /` is a demo page held in the firmware (`main/web/index.html`, embedded as bytes, no CDN, no build step): a chat transcript that types itself out, the reasoning beside it, the call as its JSON, and a panel that reads the device while it works - time to the first token, tokens/second and ms/token per token, prefill time and prompt size, prompt tokens taken from the conversation instead of decoded again, the confidence, a bar for every token's interval, and memory/uptime/version from `/health`. `GET /endpoints` is the same route list as text.
+- `tests/engine_tests.c`: 30 checks of the parts that can be wrong before a model is loaded - the container's directory, the tokenizer, the quantised dot-product paths against a plain-C reference, the tool-call grammar, and per-instance state. They need weights and a tool schema but no board, and CI runs them on every push to `main`.
+- A model blob that is short, or whose tensor records fall outside the bytes given, is now refused (`nd_cact_open` returns -6) instead of parsed and read past the end.
+
+Unchanged: the engine, the weights, and every answer. The same three questions still produce 94, 159 and 292 characters, identical between a PC build and the board, and the decode benchmark lands where it always has - 98-100 ms per token depending on the boot (`bench_convcheck_v020.txt`, and the spread in `docs/benchmarks.md`).
+
 ## 0.1.0 - 2026-12-01
 
 First published release. Runs Cactus Needle 2 (27 layers, 512 hidden, 8192-token vocabulary, 13.7 MB of weights) entirely in PSRAM on an ESP32-P4, and answers the OpenAI chat-completions API over the LAN.

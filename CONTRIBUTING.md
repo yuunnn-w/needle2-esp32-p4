@@ -4,10 +4,11 @@
 
 ## Before you change anything
 
-Start with the two that need no device - they are what CI runs on every push to `main`:
+Start with the three that need no device - they are what CI runs on every push to `main`:
 
 ```bash
-python3 tools/pc_check.py --build      # PC build of the engine, answers vs tests/expected/
+python3 tools/pc_check.py --build       # PC build of the engine, answers vs tests/expected/
+./build-host/engine_tests models/needle2.cact tools/lights.json  # the engine's own checks
 python3 tools/check_docs.py            # the rules the docs keep for themselves
 ```
 
@@ -19,6 +20,7 @@ python tools/pc_board_parity.py --host <board>:8080
 python tools/http_matrix.py --host <board>:8080 --rounds 3
 python tools/two_clients.py --host <board>
 python tools/multi_turn.py --host <board>
+python tools/stream_check.py --host <board>:8080
 ```
 
 and over the serial console `!convcheck`, which answers the same two-turn conversation two ways - one port continuing from the tokens it already decoded, the other decoding those same tokens again - and compares them.
@@ -37,6 +39,6 @@ Run them before and after your change, and keep the output in `docs/evidence/` i
 
 - `components/needle/` is portable C plus the ESP32-P4 assembly in its `port/` directory. Nothing in `src/` may include an Espressif header; that is what keeps the PC harness honest as a reference.
 - A machine can build with its own network by copying `main/wifi_local.example.cmake` to `main/wifi_local.cmake`. That file is ignored, and no SSID or password belongs in a commit; the captures in `docs/evidence/` write the network name as `<network>`.
-- Keep the five acceptance commands and `!convcheck` working. They are the test suite.
+- Keep the five board checks (`pc_board_parity`, `http_matrix`, `two_clients`, `multi_turn`, `stream_check`) and `!convcheck` working. They are the test suite.
 - Comments say why something is the way it is and name the measurement behind it. If a number moved, update the comment and the doc that quotes it.
 - Documentation is plain: describe what was measured and what follows. No changelog-style narration, and no claim about a change smaller than the measurement's own uncertainty.

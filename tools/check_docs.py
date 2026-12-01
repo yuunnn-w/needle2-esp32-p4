@@ -24,7 +24,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DOCS = [os.path.join(ROOT, p) for p in
         ("README.md", "README.zh-CN.md", "CONTRIBUTING.md", "CONTRIBUTING.zh-CN.md",
-         "CHANGELOG.md")] + sorted(glob.glob(os.path.join(ROOT, "docs", "*.md")))
+         "CHANGELOG.md", "CHANGELOG.zh-CN.md")] + sorted(glob.glob(os.path.join(ROOT, "docs", "*.md")))
 EVID = os.path.join(ROOT, "docs", "evidence")
 BANNED_ZH = ["词元", "哈希", "锚点", "门禁", "探针", "基线", "冷启动", "今天", "本次",
              "顺便", "我们", "这就是为什么", "鲁棒性", "显著性", "显著地", "落地",

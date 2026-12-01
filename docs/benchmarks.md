@@ -13,6 +13,7 @@ TOKENS=24 tools/measure.sh                # a longer run is slower per token: at
 python tools/http_matrix.py --host <board>:8080 --rounds 5
 python tools/two_clients.py --host <board>
 python tools/multi_turn.py --host <board>           # one conversation, asked in two requests
+python tools/stream_check.py --host <board>:8080 --repeat 3  # the same answer with and without "stream"
 python tools/pc_board_parity.py --host <board>:8080
 ```
 
@@ -40,12 +41,15 @@ The toolchain matters for one thing worth knowing before a build fails mysteriou
 | one long answer (81 tokens, cache nearly full) | 127-128 ms/token, 7.8-7.9 tokens/s | `http_matrix.py` output in `two_lane_matrix_final.txt` (10320-10347 ms of decode per request, 5 rounds) |
 | one short request (16 input + 23 generated tokens) | 1.6 s + 2.5 s | `two_lane_matrix_final.txt`, `ship_default_board.log` |
 | a second turn of one conversation, continued from what that port already decoded | 20 new prompt tokens in 3.0 s, 39 taken from memory; the same 59 tokens decoded again cost 8.7 s. The answer is the same 48 tokens either way | `convcheck_shipped.txt` |
+| the same short request asked with `"stream": true` | 23 tokens in 24 events, first text 1.9-2.2 s after the request, decode 2.0% slower, prefill unchanged | `stream_cost_v020.txt` |
 | power-on to a loaded model | 2.15-2.21 s | `sessions_final_measure.log` |
 | tool prefix prepared once at boot | 9.7-9.9 s for 105 positions | every boot log |
 | opening a second model instance | 250 ms, and it copies the prepared prefix instead of re-doing it | `sessions_final_measure.log` |
 | before the norm-split change | 99-100 ms/token | `measure_20261201_052918.log`, `measure_20261201_044033.log`, `measure_20261201_041955.log` |
 
 Compare changes against the 12-token number: it includes the cache filling up, which is what a real request does. The 8-token number is faster only because attention has fewer positions to read.
+
+Everything above was measured again on the 0.2.0 build (`acceptance_v020.txt` for the network half, `bench_convcheck_v020.txt` for the serial half, one board, one boot each): `!bench 12` reported 1185 and 1201 ms in the same boot (99-100 ms per token, inside the spread described below), the request matrix returned the same answer hashes on both ports, `!convcheck` reported `same_ids=212/212 same_first_turn=1 same_answer=1`, two concurrent clients came in at 213 ms/token each where the 0.1.0 capture measured 215 - the same figure within the run-to-run spread - and the PC and the board still produced the same 94, 159 and 292 characters. Streaming, the page and the hardware-free tests changed what the server sends; nothing about what the model produces moved. Reading the heap after a run of streamed and ordinary requests, taken five at a time, returns to the same level (`heap_after_streams_v020.txt`): sending a piece at a time costs no memory that stays away.
 
 ## How stable these numbers are
 
@@ -94,6 +98,25 @@ A port keeps the token ids it decoded for the conversation it is serving, so a r
 Source: `convcheck_shipped.txt` - the board runs both paths in one boot and reports `same_ids=212/212 same_first_turn=1 same_answer=1`, so the ids handed to the two paths are equal and the answers are equal. What is not equal is the confidence figure, by 7e-3 here: it pools the tokens processed for the request, and a continued turn processes fewer prompt tokens than the same conversation decoded from the start. Read a continued turn's confidence as being about that answer, not as comparable with a cold turn's; `docs/accuracy.md` says the same in the accuracy terms.
 
 Re-encoding an answer does not give back the tokens that produced it: the same assistant text came to 56 ids where the model had generated 46. That is why a remembered assistant turn is matched by its text and then answered with the ids kept for it, and why a client that edits an answer, or asks a different port, gets a correct answer with no reuse: the same three-message conversation asked to a port that had not seen it cost 9.5 s of prefill, and asked to the port that wrote the answer, 2.2 s (`multi_turn_shipped.txt`).
+
+## What streaming costs
+
+`"stream": true` does not change what the model produces, only when the client sees it. `tools/stream_check.py --host <board>:8080 --repeat 3` asks the board the same question both ways three times and compares the two; the table is what it reported (`stream_cost_v020.txt`), for a 16-token question answered in 23 tokens.
+
+| | asked normally | asked with `"stream": true` |
+|---|---|---|
+| the answer | 94 characters, one parsed call, `CONF 0.9994` | the same 94 characters put back from 23 deltas, the same parsed call, `CONF 0.9994` |
+| prefill | 1597-1598 ms | 1598-1602 ms |
+| decode | 2501-2510 ms | 2550-2557 ms |
+| when the client can start reading | after 4.1-4.2 s, all at once | after 1.9-2.2 s, one token at a time |
+
+The model's own work is identical in both columns, so the 50 ms that the median request gains over 23 tokens is the cost of the answer leaving the device: about 2 ms per token, bought with the first characters arriving roughly two seconds earlier. `first_token_ms` (1846-1850 ms) is counted by the board at the moment it starts generating; the client's 1.9-2.2 s is that plus the request's own trip across the network. `stream_check.py` fails if the two disagree by more than a second, which is what makes the numbers on the demo page the device's rather than the browser's.
+
+The call block is sent twice on purpose: as its characters (`delta.tool_call_text`), and parsed (`delta.tool_calls`) in the event that carries `finish_reason`. The characters are what a page types out; the parsed form is what a program uses to call a function. A non-streaming reply carries only the second one, so neither path changes what the model decided.
+
+The last frame is `[DONE]`, and it has to be followed by a zero-length chunk, because that is what tells HTTP the body is finished. Without it a complete answer left `curl` reading for 60 s after `[DONE]` had already arrived; `sse_done()` sends both, and the captured request in `acceptance_v020.txt` ends by itself in 12 s. The page stops reading at `[DONE]` rather than waiting for the stream to close.
+
+A client that goes away is not billed for the rest: the failed write is noticed on the next token and generation stops there, which the board reports as `EVT stream stopped session=… after=… ms=…`. `stream_stopped_v020.txt` is that pair - the same streamed request fetched to the end (42 events) and then cut off after 3 s (8 events), after which the board stopped at 11 tokens instead of running to the 96 it was asked for.
 
 ## Startup
 

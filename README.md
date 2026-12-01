@@ -105,13 +105,44 @@ examples/chat.py --host 192.168.0.126:8080 "dim the kitchen lights to 30 percent
 
 | | |
 |---|---|
+| `GET /` | the demo page: a chat box, the tool calls, and a live panel of what the device is doing (served from flash, no external assets) |
+| `GET /endpoints` | the same route list as text, for a terminal |
 | `GET /health` | ready state, the firmware version (`app_version`), free memory, IP, whether the clock was set, how many model instances and ports are live |
-| `GET /v1/models` | the model and its `max_new_tokens` |
-| `POST /v1/chat/completions` | reads `messages` and `max_tokens`; returns `content`, `tool_calls`, `reasoning_content`, `usage`, `finish_reason`, plus `confidence` and `timings` |
+| `GET /v1/models` | the model, its `max_new_tokens`, and the tools it can call |
+| `POST /v1/chat/completions` | reads `messages`, `max_tokens` and `stream`; returns `content`, `tool_calls`, `reasoning_content`, `usage`, `finish_reason`, plus `confidence` and `timings` |
 
-The message and response shapes are the OpenAI chat-completions ones, within a subset that follows what a small device can actually do: one choice per request, no streaming, and `temperature`, `n`, `top_p`, `stop`, `tools` and `tool_choice` are accepted and ignored - decoding is deterministic, and the tool set is fixed when the firmware is built, because the schema is part of the primed prefix. `GET /v1/models` reports the tools this board has, so a client can check it instead of guessing. Anything outside the four paths above is a 404.
+The message and response shapes are the OpenAI chat-completions ones, within a subset that follows what a small device can actually do: one choice per request, and `temperature`, `n`, `top_p`, `stop`, `tools` and `tool_choice` are accepted and ignored - decoding is deterministic, and the tool set is fixed when the firmware is built, because the schema is part of the primed prefix. `GET /v1/models` reports the tools this board has, so a client can check it instead of guessing. Anything outside the five paths above is a 404. There is no authentication and no TLS: the server is meant for a network you already trust.
 
 Two ports are served, `8080` and `8081`, one model instance each (`NEEDLE_SESSIONS`, default 2; `!sessions 1|2` changes it at runtime and the second port appears or goes away with it). One port cannot serve two requests at the same time: esp_http_server runs a single task per instance, so the handler blocks the loop that would accept the next request. With two ports, a request that is the only one in flight uses both cores, and two requests each use one core.
+
+### Streaming
+
+`"stream": true` answers with `text/event-stream` and the OpenAI chunk shape:
+
+```bash
+curl -N http://192.168.0.126:8080/v1/chat/completions -H 'Content-Type: application/json' \
+     -d '{"model":"needle2","stream":true,"max_tokens":96,
+          "messages":[{"role":"user","content":"dim the kitchen lights to 30 percent"}]}'
+
+data: {"id":"chatcmpl-73",…,"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+data: {"id":"chatcmpl-73",…,"delta":{"tool_call_text":"[{\"name\":\"set"}}…
+data: {"id":"chatcmpl-73",…,"delta":{"tool_calls":[{"id":"call_0",…}]},"finish_reason":"tool_calls"}]}
+data: {"id":"chatcmpl-73",…,"choices":[],"usage":{…},"confidence":0.9994,
+       "timings":{"first_token_ms":1836,"prefill_ms":1589,"decode_ms":2539,…}}
+data: [DONE]
+```
+
+The model's `<think>` block is streamed as `delta.reasoning_content` and any plain text as `delta.content`, both as they are produced. The call block arrives twice by design: `delta.tool_call_text` carries its characters live (that is what the page shows typing itself out), and the parsed `tool_calls` array is in the last content event, where a non-streaming reply puts it. A client that only knows the standard fields still gets reasoning and text as they come and a well-formed call list at the end. The final event carries the same `usage`, `confidence` and `timings` a non-streaming reply would, plus `first_token_ms`.
+
+`tools/stream_check.py` asks the board the same question both ways and fails unless the reassembled stream is character-for-character the non-streaming answer, the events really arrive spread over time, and the two sets of numbers agree.
+
+What it costs: 2.0% of the decode time, about 2 ms per token, and nothing in prefill. For a 23-token answer the first characters reach the client 1.9-2.2 s into a request that finishes at 4.1-4.2 s, instead of all of it arriving at the end. Both sides of that measurement are in `docs/benchmarks.md`. A client that goes away mid-answer is not billed for the rest: the failed write stops generation, and the board logs `EVT stream stopped`.
+
+### The demo page
+
+`GET /` returns a single self-contained HTML file (no CDN, no build step, no fonts): a ChatGPT-style transcript with the reasoning collapsed beside the answer, tool calls shown as their JSON, and a side panel that reads the device while it works - time to the first token, tokens/second and ms/token updated per token, prefill time and prompt size, how many prompt tokens were taken from the conversation instead of decoded again, the confidence of the answer, a bar for every token's interval, and the board's memory/uptime/version polled from `/health`. Every number in the panel is the one the device reported for that request; ask a second question on the same port and `reused` is what it did not have to decode again. `page_two_turn_v020.txt` is two turns typed into the page: the second asked 78 prompt tokens and reused 60 of them, so its prompt cost 1.9 s.
+
+The page is `main/web/index.html`, embedded into the image at build time, and served with the exact bytes the repository has.
 
 ### Conversations
 
@@ -123,11 +154,12 @@ The last message has to be from the user. Earlier turns are limited to four mess
 
 ## Checking a change
 
-Two of the checks need no hardware, and they are what continuous integration runs on every push to `main` (`.github/workflows/ci.yml`): the ESP-IDF build of the firmware, the PC build of the engine with the answers compared against `tests/expected/`, and the doc rules. Run them before touching a board:
+Three of the checks need no hardware, and they are what continuous integration runs on every push to `main` (`.github/workflows/ci.yml`): the ESP-IDF build of the firmware, the PC build of the engine with its unit tests and a comparison of the answers against `tests/expected/`, and the doc rules. Run them before touching a board:
 
 ```bash
-python3 tools/pc_check.py --build            # host build + the three recorded answers
-python3 tools/check_docs.py                  # what the docs promise about themselves
+python3 tools/pc_check.py --build                              # build host/, then the three answers
+./build-host/engine_tests models/needle2.cact tools/lights.json  # container, tokenizer, quant paths, grammar
+python3 tools/check_docs.py                                  # what the docs promise about themselves
 ```
 
 The rest needs the device. These commands only read from the board, and each exits non-zero if a result differs from the last run. Run them before and after any change to the engine.
@@ -138,13 +170,14 @@ python tools/pc_board_parity.py --host 192.168.0.126:8080    # PC and board, com
 python tools/http_matrix.py --host 192.168.0.126:8080 --rounds 5
 python tools/two_clients.py --host 192.168.0.126             # same request on both ports, two clients at once
 python tools/multi_turn.py --host 192.168.0.126              # a conversation over two requests, one port
+python tools/stream_check.py --host 192.168.0.126:8080        # streamed and non-streamed, same answer
 ```
 
 and, over the serial console, `!convcheck` (a two-turn conversation answered the same way on two ports, one continuing from remembered tokens and one decoding them again).
 
 What each command checks, and what is safe to change, is in `CONTRIBUTING.md`.
 
-They are expected to report: three answers identical between PC and board (94, 159 and 292 characters), 15 requests identical to themselves over five rounds with memory ending within a couple of hundred bytes of where it started, identical answers on both ports, and a second turn that reuses the first one's tokens and answers faster than a port that did not have them.
+They are expected to report: 30 engine checks passing on a PC with no board in sight; three answers identical between PC and board (94, 159 and 292 characters); 15 requests identical to themselves over five rounds with memory ending within a couple of hundred bytes of where it started; identical answers on both ports; a second turn that reuses the first one's tokens and answers faster than a port that did not have them; and a stream that reassembles into exactly the non-streaming answer, arriving piece by piece with a first token about 1.8 s into the request.
 
 ## Serial console
 
@@ -177,21 +210,24 @@ Plain text is a request. Commands:
 VERSION                  the release number: app descriptor, boot banner, /health
 CHANGELOG.md             what each version contains (.zh-CN.md for the Chinese one)
 .github/workflows/ci.yml  what runs on a push to main (see "Checking a change")
-tests/expected/          the answers the PC check is compared against
+tests/                   engine_tests.c (the checks that need no hardware) and
+                         expected/ - the answers pc_check.py compares against
 CMakeLists.txt           the ESP-IDF project entry point (this directory is the project root)
 partitions.csv           the flash map: app at 0x20000, model at 0x1A0000
 sdkconfig.defaults       what a fresh clone builds its sdkconfig from (PSRAM, networking, session count)
 main/                    the firmware: startup, model loading, serial console, HTTP server
+                         web/index.html - the demo page, embedded into the image as bytes
                          (wifi_local.example.cmake - template for a network built
                          into your own machine's image; the copy you make is ignored)
 components/needle/       the engine: portable C in src/ and include/,
                          hand-written PIE assembly in port/esp32p4/
-host/                    PC harness: the same engine, one thread, for comparison
+host/                    PC harness: the same engine, one thread, for comparison,
+                         and the engine tests
 examples/                curl.sh, chat.py
 tools/                   build.sh, flash.sh, flash_model.sh, get_model.sh, measure.sh,
-                         pc_check.py (the hardware-free regression check CI runs),
-                         check_docs.py (the rules the docs keep),
-                         http_matrix.py, two_clients.py, multi_turn.py,
+                         pc_check.py and package_release.sh, check_docs.py (the rules
+                         the docs keep),
+                         http_matrix.py, two_clients.py, multi_turn.py, stream_check.py,
                          pc_board_parity.py, ab.sh (an A/B cycle on the board),
                          sinktest.c and the .cact inspection scripts
 docs/                    benchmarks.md, accuracy.md, models.md - each with a .zh-CN.md
@@ -225,6 +261,7 @@ Known limits:
 - The decode speed is set by how fast the weights can be read out of PSRAM, not by the code: every stage that only reads weights runs at 74-90% of the measured bandwidth ceiling and within 3% of the same kernel's cost with the data already in cache. `docs/benchmarks.md` has the stage-by-stage numbers.
 - Two model instances is the most this board can hold: a second one takes 5.5 MB of PSRAM and leaves 94 KB of contiguous internal memory. Three requests on two cores would only split the same work finer.
 - Prefill is not batched. Prompt tokens cost the same as generated ones. Counted on the kernels this engine runs, a batch could share only the weight reads and the per-group constant decode - about 4 ms out of the 101 ms a prompt token costs, because the masked weights cannot be held while the next token is multiplied - and it would need the forward pass rewritten; `docs/benchmarks.md` has the count. A conversation's later turns no longer re-decode the earlier ones (`cached_tokens` above), but the first turn of a long prompt still pays the full per-token cost.
+- A turn the model answered without writing any reasoning is not recognised when a client sends it back, so a conversation containing one is decoded again instead of continued: rebuilding that turn from the JSON fields does not produce the bytes the model actually wrote. A normal turn - reasoning, then the call - is recognised, and that is the path `multi_turn.py` measures.
 - The confidence number is build-dependent (0.9994 on the board, 0.9995 on a PC for the same answer). Read it together with the build that produced it.
 - SNTP needs a reachable NTP server; without one `created` is 0. The ESP-Hosted coprocessor on this module reports a version-mismatch warning while working correctly.
 - Needle 3 does not fit on this board: its engram tables are 58% of its weights and leave no room for a KV cache. See `docs/models.md`.

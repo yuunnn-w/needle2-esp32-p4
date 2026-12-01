@@ -4,10 +4,11 @@
 
 ## 动手之前先跑一遍
 
-先跑不需要设备的那两条——它们正是每次推到 main 时持续集成会跑的：
+先跑不需要设备的那三条——它们正是每次推到 main 时持续集成会跑的：
 
 ```bash
 python3 tools/pc_check.py --build      # PC 上编译同一份引擎，回答与 tests/expected/ 比对
+./build-host/engine_tests models/needle2.cact tools/lights.json  # 引擎自己的检查
 python3 tools/check_docs.py            # 文档自己定的那几条规则
 ```
 
@@ -19,6 +20,7 @@ python tools/pc_board_parity.py --host <board>:8080
 python tools/http_matrix.py --host <board>:8080 --rounds 3
 python tools/two_clients.py --host <board>
 python tools/multi_turn.py --host <board>
+python tools/stream_check.py --host <board>:8080
 ```
 
 串口上再跑一次 `!convcheck`：同一段两轮对话用两种方式回答——一个端口接着自己已经解码过的 Token 继续，另一个把这些 Token 重新解码一遍——然后比对两者的回答。
@@ -37,6 +39,6 @@ python tools/multi_turn.py --host <board>
 
 - `components/needle/` 里只有可移植 C，以及它 `port/` 目录下针对 ESP32-P4 的汇编。`src/` 里不允许包含任何 Espressif 头文件——PC 版本能作为对照靠的就是这一点。
 - 本机想带着自己的网络编译，就把 `main/wifi_local.example.cmake` 复制成 `main/wifi_local.cmake`。这个文件被 git 忽略，提交里不该出现 SSID 或密码；`docs/evidence/` 里的记录一律把网络名写成 `<network>`。
-- 五条验收命令和 `!convcheck` 必须一直可用，它们就是这个项目的测试。
+- 板端的五项检查（`pc_board_parity`、`http_matrix`、`two_clients`、`multi_turn`、`stream_check`）和 `!convcheck` 必须一直可用，它们就是这个项目的测试。
 - 注释写的是“为什么这样做”以及依据哪次测量。数字变了，注释和引用它的文档都要一起改。
 - 文档写人话：说清测了什么、由此得出什么。不要写成开发记录，也不要把小于测量不确定度的差别当成结论。

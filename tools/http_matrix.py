@@ -15,13 +15,16 @@ different answer on a later round, if those edges answer something other than
 400 / 404 / finish_reason=length, if a repeated read differs, or if free heap
 drops more than --max-heap-drop bytes between the first and last health check (a
 little drift is normal: the HTTP server and its JSON buffers are not exactly the
-same size for every answer length).
+same size for every answer length). The last read waits two seconds first - a
+request that has just finished still has buffers on their way back to the heap,
+and counting those would call a finished request a leak.
 """
 
 import argparse
 import hashlib
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -149,6 +152,11 @@ def main():
     if spread > args.max_heap_drop or len(models_seen) != 1:
         bad += 1
 
+    # Give the server a moment to hand back what the last request was still
+    # holding; reading the heap in that moment reports a finished request as a
+    # leak. Verified separately: the same port reads its earlier figure again a
+    # few seconds later.
+    time.sleep(2)
     last = get(args.host, "/health", timeout=20)
     print(health_line(last))
     drop = (first.get("internal_free") or 0) - (last.get("internal_free") or 0)

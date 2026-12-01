@@ -105,13 +105,44 @@ examples/chat.py --host 192.168.0.126:8080 "dim the kitchen lights to 30 percent
 
 | 接口 | 作用 |
 |---|---|
+| `GET /` | 演示页：一个对话输入框、工具调用，以及一块实时显示设备在做什么的面板（页面存在固件里，不依赖任何外部资源） |
+| `GET /endpoints` | 同样的接口列表，纯文本，给终端用 |
 | `GET /health` | 是否就绪、固件版本（`app_version`）、剩余内存、IP、时钟是否已同步、当前有几个模型实例和几个端口 |
-| `GET /v1/models` | 模型信息和它的 `max_new_tokens` |
-| `POST /v1/chat/completions` | 读取 `messages` 和 `max_tokens`；返回 `content`、`tool_calls`、`reasoning_content`、`usage`、`finish_reason`，以及本引擎的 `confidence` 和 `timings` |
+| `GET /v1/models` | 模型信息、它的 `max_new_tokens`，以及它能调哪些工具 |
+| `POST /v1/chat/completions` | 读取 `messages`、`max_tokens`、`stream`；返回 `content`、`tool_calls`、`reasoning_content`、`usage`、`finish_reason`，以及本引擎的 `confidence` 和 `timings` |
 
-消息和响应的结构就是 OpenAI chat-completions 的结构，只是一个够得着设备能力的子集：一次一个候选、不支持流式，`temperature`、`n`、`top_p`、`stop`、`tools`、`tool_choice` 会被接受但忽略——解码是确定的，工具集合在编译固件时就定死了，因为 schema 是预备前缀的一部分。`GET /v1/models` 会报出这块板子带的工具，客户端可以查而不是猜。上面四个路径之外的请求都是 404。
+消息和响应的结构就是 OpenAI chat-completions 的结构，只是一个够得着设备能力的子集：一次一个候选；`temperature`、`n`、`top_p`、`stop`、`tools`、`tool_choice` 会被接受但忽略——解码是确定的，工具集合在编译固件时就定死了，因为 schema 是预备前缀的一部分。`GET /v1/models` 会报出这块板子带的工具，客户端可以查而不是猜。上面五个路径之外的请求都是 404。没有鉴权，也没有 TLS：这台服务器是给一个你已经信任的网络用的。
 
 服务器同时监听 `8080` 和 `8081`，一个端口对应一个模型实例（由 `NEEDLE_SESSIONS` 控制，默认为 2；运行时 `!sessions 1|2` 可以改变，第二个端口也随之打开或关闭）。一个端口做不到同时处理两个请求：esp_http_server 每个实例只有一个任务，处理请求时就不可能再接收下一个。有两个端口时，独占运行的那个请求会用两个核，两个请求同时在跑时各自用一个核。
+
+### 流式输出
+
+`"stream": true` 用 `text/event-stream` 返回，事件形状就是 OpenAI 的 chunk：
+
+```bash
+curl -N http://192.168.0.126:8080/v1/chat/completions -H 'Content-Type: application/json' \
+     -d '{"model":"needle2","stream":true,"max_tokens":96,
+          "messages":[{"role":"user","content":"dim the kitchen lights to 30 percent"}]}'
+
+data: {"id":"chatcmpl-73",…,"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+data: {"id":"chatcmpl-73",…,"delta":{"tool_call_text":"[{\"name\":\"set"}}…
+data: {"id":"chatcmpl-73",…,"delta":{"tool_calls":[{"id":"call_0",…}]},"finish_reason":"tool_calls"}]}
+data: {"id":"chatcmpl-73",…,"choices":[],"usage":{…},"confidence":0.9994,
+       "timings":{"first_token_ms":1836,"prefill_ms":1589,"decode_ms":2539,…}}
+data: [DONE]
+```
+
+模型写的 `<think>` 段按 `delta.reasoning_content` 流出，普通文字按 `delta.content` 流出，都是边生成边发。调用块故意出现两次：`delta.tool_call_text` 把它的字符实时带出来（页面上看着它一个字一个字打出来就是靠这个），解析好的 `tool_calls` 数组放在最后一个内容事件里，也就是非流式回答放它的地方。只认标准字段的客户端照样能实时拿到推理和正文，最后还能拿到结构化的调用。最后一个事件带着与非流式回答相同的 `usage`、`confidence`、`timings`，另外多一个 `first_token_ms`。
+
+`tools/stream_check.py` 会用两种方式问板子同一个问题；除非流式拼回来的答案与非流式逐字符相同、事件确实是一个个到达（而不是攒完再吐）、两边的数字一致，否则它返回失败。
+
+代价是多少：生成时间多花 2.0%，也就是每个 Token 约 2 ms，输入处理完全不变。一个 23 个 Token 的回答，客户端在整段请求 4.1-4.2 秒里有 1.9-2.2 秒就能看到第一段文字，而不是等到最后才拿到全部。测量的两边都在 `docs/benchmarks.md` 里。客户端中途走掉不会为剩下的部分付时间：发送一失败，生成就停，板子上会记一条 `EVT stream stopped`。
+
+### 演示页
+
+`GET /` 返回一个自包含的 HTML（不用 CDN、不用构建、不引外部字体）：ChatGPT 风格的对话区，推理折叠在答案旁边，工具调用显示成它的 JSON；侧栏的数来自设备本身——首字延迟、每出一个 Token 就刷新的 Token/s 与 ms/Token、输入处理耗时和输入 Token 数、有多少输入 Token 是对话里已解码过所以不再解码、这次回答的置信度、每个 Token 用时的柱状图，还有从 `/health` 轮询到的内存、运行时长和版本。面板里每个数都是设备针对这次请求自己报出来的；在同一个端口接着问第二句，`reused` 就是它不用再解码的那部分。`page_two_turn_v020.txt` 就是在页面里连问两句的记录：第二句的 78 个输入 Token 里有 60 个是复用的，所以它的输入处理只花了 1.9 秒。
+
+页面就是 `main/web/index.html`，编译时嵌进固件，返回的字节和仓库里的文件完全一致。
 
 ### 多轮对话
 
@@ -220,6 +251,7 @@ docs/                    benchmarks.md、accuracy.md、models.md（每个都有 
 - 解码速度由“从 PSRAM 读权重的速度”决定，不是代码写得不够快：只负责读权重的几段已经跑到实测带宽上限的 74-90%，和数据已经在缓存里时同一内核的成本只差 3%。分段数字在 `docs/benchmarks.md`。
 - 最多放两个模型实例：第二个要占 5.5 MB PSRAM，并让连续可用的内部内存只剩 94 KB。三个请求分到两个核上只是把同样的活切得更碎，不会更快。
 - 输入处理没有做批量。输入 Token 和生成 Token 一样贵。按本引擎实际跑的内核来数，成批能共用的只有读权重和取每组的常数这两块，大约是每个输入 Token 101 ms 里的 4 ms——因为掩码好的权重存不住，没法等下一个 Token 来乘——而且要把整个前向计算重写；指令数的计算在 `docs/benchmarks.zh-CN.md`。同一轮对话后加的轮次已经不再重解码前面的 Token（见上面的 `cached_tokens`），但一段长输入的第一轮仍然要按每个 Token 付全款。
+- 模型没写推理就直接回答的那一轮，客户端原样带回来时认不出来，所以包含这种回答的对话会重新解码，而不是接着上文算：用 JSON 里的字段重建不出模型当初真正写出的那串字节。正常的回答（先推理、再调用）能认出来，`multi_turn.py` 测的就是这条路。
 - 置信度这个数和编译方式有关（同一个回答板子报 0.9994、PC 报 0.9995），要连同产生它的编译方式一起看。
 - 校时依赖能访问到的 NTP 服务器，取不到时 `created` 是 0。这块模组上的 ESP-Hosted 协处理器会报一个版本不匹配的告警，但功能正常。
 - Needle 3 在这块板子上放不下：它的 engram 表占权重的一半以上，和缓存窗口一起超出可用内存。见 `docs/models.md`。
