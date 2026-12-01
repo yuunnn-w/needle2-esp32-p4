@@ -47,6 +47,8 @@ bool        engine_ready(void);
 const char *engine_model_name(void);
 const char *engine_tools_json(void);
 int         engine_max_new_tokens(void);
+/* The version this image was built with, from the VERSION file. */
+const char *engine_app_version(void);
 /* The longest turn text the engine will take rather than quietly cut. */
 int         engine_max_text_bytes(void);
 int         engine_sessions(void);          /* model instances resident */

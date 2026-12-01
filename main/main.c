@@ -56,6 +56,7 @@
 #include "freertos/task.h"
 #include "driver/sdmmc_host.h"
 #include "esp_async_memcpy.h"
+#include "esp_app_desc.h"
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -3593,6 +3594,7 @@ bool        engine_ready(void) { return s_model_ready; }
 const char *engine_model_name(void) { return "needle2"; }
 const char *engine_tools_json(void) { return TOOLS_JSON; }
 int         engine_max_new_tokens(void) { return MAX_NEW; }
+const char *engine_app_version(void) { return esp_app_get_description()->version; }
 int         engine_max_text_bytes(void) { return SESS_TEXT_MAX; }
 int         engine_sessions(void) { return s_sessions; }
 int         engine_session_core(int lane)
@@ -4040,7 +4042,8 @@ void app_main(void)
     const char *gerr = NULL;
 
     printf("\n==== needle2 on ESP32-P4 ====\n");
-    printf("idf %s  psram %zu bytes\n", esp_get_idf_version(), esp_psram_get_size());
+    printf("app %s  idf %s  psram %zu bytes\n", esp_app_get_description()->version,
+           esp_get_idf_version(), esp_psram_get_size());
     heap_report("start");
 
     /* Ask for the network first. The radio associates while the weights are read

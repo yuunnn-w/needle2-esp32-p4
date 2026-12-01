@@ -4,6 +4,15 @@
 
 ## Before you change anything
 
+Start with the two that need no device - they are what CI runs on every push to `main`:
+
+```bash
+python3 tools/pc_check.py --build      # PC build of the engine, answers vs tests/expected/
+python3 tools/check_docs.py            # the rules the docs keep for themselves
+```
+
+Then, with a board attached:
+
 ```bash
 tools/build.sh && tools/flash.sh && tools/measure.sh
 python tools/pc_board_parity.py --host <board>:8080

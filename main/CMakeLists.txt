@@ -1,7 +1,7 @@
 idf_component_register(SRCS "main.c" "net_server.c"
                        INCLUDE_DIRS "."
                        REQUIRES needle fatfs esp_driver_sdmmc sdmmc esp_psram esp_timer
-                                esp_partition esp_driver_dma
+                                esp_partition esp_driver_dma esp_app_format
                                 esp_wifi esp_netif esp_event esp_http_server nvs_flash)
 
 # A machine can keep its own network out of the repository: put it in

@@ -1,0 +1,71 @@
+name: ci
+
+# The gate is a push to main: the firmware job builds the ESP32-P4 image, the PC
+# job runs the same engine without hardware and compares its answers with
+# tests/expected/, and both check that the docs still follow their own rules.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  host:
+    name: engine on a PC, no hardware
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build python3
+
+      - name: Build the PC harness (-Wall -Wextra -Wshadow -Werror)
+        run: |
+          cmake -S host -B build-host -G Ninja
+          cmake --build build-host
+
+      - name: Fetch the weights
+        run: tools/get_model.sh needle2
+
+      - name: Answers must match the recorded ones
+        run: python3 tools/pc_check.py
+
+      - name: Docs keep their rules
+        run: python3 tools/check_docs.py
+
+  firmware:
+    name: firmware for esp32p4
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: version
+        run: echo "v=$(cat VERSION)" >> "$GITHUB_OUTPUT"
+
+      - name: Build with ESP-IDF
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v6.1
+          target: esp32p4
+          path: .
+          command: idf.py build
+
+      - name: A published image carries no built-in network
+        # The local network lives in main/wifi_local.cmake, which is not tracked,
+        # so a clean checkout must produce an image whose built-in pair is empty.
+        # This is checked here rather than by grepping for particular values, so
+        # that no private string has to be written into this file.
+        run: |
+          gen=build/esp-idf/main/generated/wifi_local.h
+          test -f "$gen"
+          grep -q '#define NEEDLE_LOCAL_WIFI_SSID     ""' "$gen"
+          grep -q '#define NEEDLE_LOCAL_WIFI_PASSWORD ""' "$gen"
+
+      - name: Upload the flashable set
+        uses: actions/upload-artifact@v4
+        with:
+          name: needle2-p4-v${{ steps.version.outputs.v }}
+          path: |
+            build/bootloader/bootloader.bin
+            build/partition_table/partition-table.bin
+            build/needle2_p4.bin
+          if-no-files-found: error

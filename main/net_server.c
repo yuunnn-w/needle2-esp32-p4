@@ -920,6 +920,8 @@ static esp_err_t h_health(httpd_req_t *req)
     sb_add(&s, (engine_ready() && wifi_up()) ? "ready" : (engine_ready() ? "no_wifi" : "no_model"));
     sb_add(&s, "\",\"model\":\"");
     sb_add(&s, engine_model_name());
+    sb_add(&s, "\",\"app_version\":\"");
+    sb_add(&s, engine_app_version());
     sb_add(&s, "\",\"ip\":");
     sb_add_json_string(&s, s_ip);
     snprintf(heap, sizeof(heap),
@@ -949,9 +951,9 @@ static esp_err_t h_models(httpd_req_t *req)
      * so it is reported here rather than taken from the request. */
     snprintf(head, sizeof(head),
              "{\"object\":\"list\",\"data\":[{\"id\":\"%s\",\"object\":\"model\","
-             "\"created\":0,\"owned_by\":\"cactus\","
+             "\"created\":0,\"owned_by\":\"cactus\",\"version\":\"%s\","
              "\"max_new_tokens\":%d,\"tools\":",
-             engine_model_name(), engine_max_new_tokens());
+             engine_model_name(), engine_app_version(), engine_max_new_tokens());
     sb_add(&s, head);
     sb_add(&s, engine_tools_json());
     sb_add(&s, "}]}");

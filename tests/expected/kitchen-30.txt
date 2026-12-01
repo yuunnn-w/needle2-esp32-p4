@@ -1,0 +1,2 @@
+<tool_call>[{"name":"set_brightness","arguments":{"room":"kitchen","percent":30}}]</tool_call>
+

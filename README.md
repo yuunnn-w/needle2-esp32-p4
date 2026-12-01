@@ -1,6 +1,8 @@
 # Needle 2 on ESP32-P4
 
-[English](README.md) · [简体中文](README.zh-CN.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [Changelog](CHANGELOG.md)
+
+[![ci](https://github.com/yuunnn-w/needle2-esp32-p4/actions/workflows/ci.yml/badge.svg)](https://github.com/yuunnn-w/needle2-esp32-p4/actions/workflows/ci.yml)
 
 An inference engine for the Cactus **Needle 2** model on an ESP32-P4 module: 27 layers, 512 hidden, 4 mHC lanes, 8192-token vocabulary, everything resident in PSRAM, decoding at about 10 tokens/second on a 400 MHz dual-core RISC-V with no accelerator and no floating-point SIMD.
 
@@ -62,6 +64,19 @@ tools/flash_model.sh                # model to its own partition at 0x1A0000
 tools/measure.sh                    # reset, benchmark twice, print the per-stage breakdown
 ```
 
+### Using a release image
+
+A release under `…/releases` carries the three binaries the flash map needs, and a `FLASHING.txt` with the addresses:
+
+```bash
+esptool --chip esp32p4 -p COM8 -b 460800 write-flash \
+    0x2000  bootloader.bin \
+    0x8000  partition-table.bin \
+    0x20000 needle2_p4.bin
+```
+
+The weights are not in the release (they come from Cactus, and `docs/models.md` identifies them by size and CRC); with the repository checked out, `tools/flash_model.sh` puts them in their partition. A published image has no network built into it - use `!wifi <SSID> [PASSWORD]` once, or build your own with `main/wifi_local.cmake` as below. The boot banner (`app x.y.z`) and `GET /health` (`app_version`) report which build a board is running, so a release can be matched to the device it is on.
+
 ### The network it boots into
 
 The board asks for Wi-Fi as the first thing it does, before the weights are read, so association overlaps loading; it is addressable about 7 s after power-on. If the access point is not up yet it keeps trying - ten attempts in quick succession, then one every 15 s, indefinitely - so a board that boots before its router comes back on its own.
@@ -90,7 +105,7 @@ examples/chat.py --host 192.168.0.126:8080 "dim the kitchen lights to 30 percent
 
 | | |
 |---|---|
-| `GET /health` | ready state, free memory, IP, whether the clock was set, how many model instances and ports are live |
+| `GET /health` | ready state, the firmware version (`app_version`), free memory, IP, whether the clock was set, how many model instances and ports are live |
 | `GET /v1/models` | the model and its `max_new_tokens` |
 | `POST /v1/chat/completions` | reads `messages` and `max_tokens`; returns `content`, `tool_calls`, `reasoning_content`, `usage`, `finish_reason`, plus `confidence` and `timings` |
 
@@ -108,7 +123,14 @@ The last message has to be from the user. Earlier turns are limited to four mess
 
 ## Checking a change
 
-These five commands only read from the board, and each exits non-zero if a result differs from the last run. Run them before and after any change to the engine.
+Two of the checks need no hardware, and they are what continuous integration runs on every push to `main` (`.github/workflows/ci.yml`): the ESP-IDF build of the firmware, the PC build of the engine with the answers compared against `tests/expected/`, and the doc rules. Run them before touching a board:
+
+```bash
+python3 tools/pc_check.py --build            # host build + the three recorded answers
+python3 tools/check_docs.py                  # what the docs promise about themselves
+```
+
+The rest needs the device. These commands only read from the board, and each exits non-zero if a result differs from the last run. Run them before and after any change to the engine.
 
 ```bash
 tools/measure.sh                                              # decode benchmark, self-test answer and confidence
@@ -152,6 +174,10 @@ Plain text is a request. Commands:
 ## Layout
 
 ```
+VERSION                  the release number: app descriptor, boot banner, /health
+CHANGELOG.md             what each version contains (.zh-CN.md for the Chinese one)
+.github/workflows/ci.yml  what runs on a push to main (see "Checking a change")
+tests/expected/          the answers the PC check is compared against
 CMakeLists.txt           the ESP-IDF project entry point (this directory is the project root)
 partitions.csv           the flash map: app at 0x20000, model at 0x1A0000
 sdkconfig.defaults       what a fresh clone builds its sdkconfig from (PSRAM, networking, session count)
@@ -163,6 +189,8 @@ components/needle/       the engine: portable C in src/ and include/,
 host/                    PC harness: the same engine, one thread, for comparison
 examples/                curl.sh, chat.py
 tools/                   build.sh, flash.sh, flash_model.sh, get_model.sh, measure.sh,
+                         pc_check.py (the hardware-free regression check CI runs),
+                         check_docs.py (the rules the docs keep),
                          http_matrix.py, two_clients.py, multi_turn.py,
                          pc_board_parity.py, ab.sh (an A/B cycle on the board),
                          sinktest.c and the .cact inspection scripts

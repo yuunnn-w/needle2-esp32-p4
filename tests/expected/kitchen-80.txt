@@ -1,0 +1,5 @@
+<think>
+room 'kitchen' from query; percent 80 from '80'
+</think>
+<tool_call>[{"name":"set_brightness","arguments":{"room":"kitchen","percent":80}}]</tool_call>
+

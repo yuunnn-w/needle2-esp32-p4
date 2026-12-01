@@ -4,6 +4,15 @@
 
 ## 动手之前先跑一遍
 
+先跑不需要设备的那两条——它们正是每次推到 main 时持续集成会跑的：
+
+```bash
+python3 tools/pc_check.py --build      # PC 上编译同一份引擎，回答与 tests/expected/ 比对
+python3 tools/check_docs.py            # 文档自己定的那几条规则
+```
+
+再接着跑接了板子的部分：
+
 ```bash
 tools/build.sh && tools/flash.sh && tools/measure.sh
 python tools/pc_board_parity.py --host <board>:8080

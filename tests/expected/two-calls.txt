@@ -1,0 +1,5 @@
+<think>
+bathroom -> room 'bathroom', off -> percent 0; living room -> room 'living_room', 45 percent -> percent 45
+</think>
+<tool_call>[{"name":"set_brightness","arguments":{"room":"bathroom","percent":0}},{"name":"set_brightness","arguments":{"room":"living_room","percent":45}}]</tool_call>
+

@@ -1,6 +1,8 @@
 # Needle 2 运行在 ESP32-P4 上
 
-[English](README.md) · [简体中文](README.zh-CN.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [版本记录](CHANGELOG.zh-CN.md)
+
+[![ci](https://github.com/yuunnn-w/needle2-esp32-p4/actions/workflows/ci.yml/badge.svg)](https://github.com/yuunnn-w/needle2-esp32-p4/actions/workflows/ci.yml)
 
 这是一个在 ESP32-P4 模组上运行 Cactus **Needle 2** 模型的推理引擎：27 层、512 维隐层、4 条 mHC lane、8192 词表，全部放在 PSRAM 里，在 400 MHz 双核 RISC-V 上每秒生成约 10 个 Token，没有加速器，也没有浮点向量指令。
 
@@ -62,6 +64,19 @@ tools/flash_model.sh                # 模型烧到它自己的分区 0x1A0000
 tools/measure.sh                    # 复位、跑两次速度测试、打印分段耗时
 ```
 
+### 用发布的固件
+
+发布页（`…/releases`）里带的是这张分区表需要的三个二进制文件，还有一份写着地址的 `FLASHING.txt`：
+
+```bash
+esptool --chip esp32p4 -p COM8 -b 460800 write-flash \
+    0x2000  bootloader.bin \
+    0x8000  partition-table.bin \
+    0x20000 needle2_p4.bin
+```
+
+权重不在发布包里（它来自 Cactus，尺寸和 CRC 记在 `docs/models.md`）；把仓库检出之后用 `tools/flash_model.sh` 就能把它烧进自己的分区。发布的固件里没有内置网络——用 `!wifi <SSID> [PASSWORD]` 配一次，或者像下面那样在自己的机器上放一个 `main/wifi_local.cmake` 再编译。启动横幅里的 `app x.y.z` 和 `GET /health` 里的 `app_version` 会报出板子上跑的是哪个构建，所以发布和设备上能对得上。
+
 ### 它启动时用的网络
 
 板上电后第一件事就是连 Wi-Fi，比读权重还早，联网和装载模型是同时进行的，大约 7 秒后就有地址了。如果路由器还没起来，它不会放弃：先快速试 10 次，之后每 15 秒再试一次，一直试下去，所以先于路由器上电的板子会自己回来。
@@ -90,7 +105,7 @@ examples/chat.py --host 192.168.0.126:8080 "dim the kitchen lights to 30 percent
 
 | 接口 | 作用 |
 |---|---|
-| `GET /health` | 是否就绪、剩余内存、IP、时钟是否已同步、当前有几个模型实例和几个端口 |
+| `GET /health` | 是否就绪、固件版本（`app_version`）、剩余内存、IP、时钟是否已同步、当前有几个模型实例和几个端口 |
 | `GET /v1/models` | 模型信息和它的 `max_new_tokens` |
 | `POST /v1/chat/completions` | 读取 `messages` 和 `max_tokens`；返回 `content`、`tool_calls`、`reasoning_content`、`usage`、`finish_reason`，以及本引擎的 `confidence` 和 `timings` |
 
@@ -108,7 +123,14 @@ examples/chat.py --host 192.168.0.126:8080 "dim the kitchen lights to 30 percent
 
 ## 改动怎么验收
 
-下面五条命令只读取板子的结果，只要结果和上次不一样就返回非零。改动引擎前后都要跑一遍。
+下面两条不需要硬件，也正是持续集成在每次推到 main 时跑的（`.github/workflows/ci.yml`）：用 ESP-IDF 构建固件、在 PC 上编译同一份引擎并把回答与 `tests/expected/` 比对、以及检查文档的规则。动手之前先把这两条跑过：
+
+```bash
+python3 tools/pc_check.py --build            # 编译 PC 版，并比对记录下来的三个回答
+python3 tools/check_docs.py                  # 文档自己承诺的那几条
+```
+
+其余的必须要有设备。下面五条只读取板子的结果，只要结果和上次不一样就返回非零。改动引擎前后都要跑一遍。
 
 ```bash
 tools/measure.sh                                              # 速度测试 + 自检的回答和置信度
@@ -149,6 +171,10 @@ python tools/multi_turn.py --host 192.168.0.126              # 一段对话分�
 ## 目录结构
 
 ```
+VERSION                  版本号：写进固件的应用描述、启动横幅、/health
+CHANGELOG.md             每个版本包含什么（中文版 CHANGELOG.zh-CN.md）
+.github/workflows/ci.yml 推到 main 时跑什么（见“改动怎么验收”）
+tests/expected/          PC 检查用来比对的回答
 CMakeLists.txt           ESP-IDF 工程入口（仓库根目录就是工程目录）
 partitions.csv           分区表：程序在 0x20000，模型在 0x1A0000
 sdkconfig.defaults       新克隆时生成 sdkconfig 的依据（PSRAM、网络、会话数等）
@@ -160,6 +186,8 @@ components/needle/       引擎：可移植 C 在 src/ 和 include/，
 host/                    PC 版本，同一个引擎，单线程，用来对照
 examples/                curl.sh、chat.py
 tools/                   build.sh、flash.sh、flash_model.sh、get_model.sh、measure.sh、
+                         pc_check.py（不需要硬件的回归检查，CI 跑的就是它）、
+                         check_docs.py（文档要守住的那几条规则）、
                          http_matrix.py、two_clients.py、multi_turn.py、
                          pc_board_parity.py、ab.sh（板子上做 A/B）、sinktest.c，以及检查 .cact 文件的脚本
 docs/                    benchmarks.md、accuracy.md、models.md（每个都有 .zh-CN.md 中文版），
