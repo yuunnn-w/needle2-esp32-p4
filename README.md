@@ -108,7 +108,7 @@ examples/chat.py --host 192.168.0.126:8080 "dim the kitchen lights to 30 percent
 | `GET /` | the demo page: a chat box, the tool calls, and a live panel of what the device is doing (served from flash, no external assets) |
 | `GET /endpoints` | the same route list as text, for a terminal |
 | `GET /health` | ready state, the firmware version (`app_version`), free memory, IP, whether the clock was set, how many model instances and ports are live |
-| `GET /v1/models` | the model, its `max_new_tokens`, and the tools it can call |
+| `GET /v1/models` | the model, its `max_new_tokens`, the tools it can call, and its context (`positions`, `prefix_positions`) |
 | `POST /v1/chat/completions` | reads `messages`, `max_tokens` and `stream`; returns `content`, `tool_calls`, `reasoning_content`, `usage`, `finish_reason`, plus `confidence` and `timings` |
 
 The message and response shapes are the OpenAI chat-completions ones, within a subset that follows what a small device can actually do: one choice per request, and `temperature`, `n`, `top_p`, `stop`, `tools` and `tool_choice` are accepted and ignored - decoding is deterministic, and the tool set is fixed when the firmware is built, because the schema is part of the primed prefix. `GET /v1/models` reports the tools this board has, so a client can check it instead of guessing. Anything outside the five paths above is a 404. There is no authentication and no TLS: the server is meant for a network you already trust.
@@ -140,7 +140,18 @@ What it costs: 2.0% of the decode time, about 2 ms per token, and nothing in pre
 
 ### The demo page
 
-`GET /` returns a single self-contained HTML file (no CDN, no build step, no fonts): a ChatGPT-style transcript with the reasoning collapsed beside the answer, tool calls shown as their JSON, and a side panel that reads the device while it works - time to the first token, tokens/second and ms/token updated per token, prefill time and prompt size, how many prompt tokens were taken from the conversation instead of decoded again, the confidence of the answer, a bar for every token's interval, and the board's memory/uptime/version polled from `/health`. Every number in the panel is the one the device reported for that request; ask a second question on the same port and `reused` is what it did not have to decode again. `page_two_turn_v020.txt` is two turns typed into the page: the second asked 78 prompt tokens and reused 60 of them, so its prompt cost 1.9 s.
+`GET /` returns a single self-contained HTML file (no CDN, no build step, no fonts): a ChatGPT-style transcript with the reasoning collapsed beside the answer, tool calls shown as their JSON, and a side panel that reads the device while it works - time to the first token, tokens/second and ms/token updated per token, prefill time and prompt size, how many prompt tokens were taken from the conversation instead of decoded again, the confidence of the answer, a bar for every token's interval, and the board's memory/uptime/version polled from `/health`. Every number in the panel is the one the device reported for that request; ask a second question on the same port and `reused` is what it did not have to decode again. `page_two_turn_v021.txt` is two turns typed into the page: the second asked 78 prompt tokens and reused 60 of them, so its prompt cost 1.9 s.
+
+Under that, a section for the conversation itself: how much of the model's window it occupies, drawn as a bar with the tool prefix kept visibly separate from what the port decoded for you, plus the turn count and how many positions are left before the oldest unpinned tokens start being dropped. The numbers come from `/v1/models` (`context.positions`, `context.prefix_positions`) and from each reply's `usage`. "New conversation" in the header starts over: the page stops sending the turns above, and the panel resets.
+
+Each answer ends with its own line of figures, in both units:
+
+```
+prefill 1909 ms (40.9 tok/s, incl. reused) · decode 6875 ms (7.3 tok/s) · 50 tokens ·
+first token 2509 ms · confidence 0.8709 · 60 prompt tokens reused, not decoded again
+```
+
+A prompt rate above the ~10 tok/s this hardware does is marked `incl. reused` - it is faster because the turn was continued, not because the device got faster.
 
 The page is `main/web/index.html`, embedded into the image at build time, and served with the exact bytes the repository has.
 
@@ -150,7 +161,7 @@ The page is `main/web/index.html`, embedded into the image at build time, and se
 
 This is only used when the conversation in the request matches, token for token, what that port already decoded - which is what happens when a client sends back the answer the same port gave it. It falls back to decoding everything when the history was rewritten, when the port has been used for a benchmark or another conversation since, or when a client edits the assistant's text. `docs/benchmarks.md` has the measured cost of a second turn with and without it, and `!convcheck` on the serial console proves that continuing from remembered tokens gives the same answer, token for token, as decoding those same tokens in one piece.
 
-The last message has to be from the user. Earlier turns are limited to four messages, one message's text to 2048 bytes and the whole request body to 6 KB - longer is answered with a 400 rather than with a silently shortened prompt. `system`, `tool` and `function` roles are not part of this prompt (the tool schemas are rendered once at boot, before any request), so a request carrying them gets a 400 too. The model attends to 256 positions; the tool prefix pins 105 of them, so about 150 tokens of conversation are in the cache at once. Past that the engine's bounded window drops the oldest tokens that are not pinned, which is what it already does for one long request - and a lane stops remembering a conversation once it no longer fits in the 1024 ids it holds.
+The last message has to be from the user. Earlier turns are limited to four messages, one message's text to 2048 bytes and the whole request body to 6 KB - longer is answered with a 400 rather than with a silently shortened prompt. `system`, `tool` and `function` roles are not part of this prompt (the tool schemas are rendered once at boot, before any request), so a request carrying them gets a 400 too. The model attends to 256 positions; the tool prefix pins 105 of them, so about 150 tokens of conversation are in the cache at once - both of those numbers are in `GET /v1/models` as `context.positions` and `context.prefix_positions`, which is how a client can count what is left instead of hard-coding it. Past that the engine's bounded window drops the oldest tokens that are not pinned, which is what it already does for one long request - and a lane stops remembering a conversation once it no longer fits in the 1024 ids it holds.
 
 ## Checking a change
 

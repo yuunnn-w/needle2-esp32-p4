@@ -4,6 +4,15 @@
 
 版本号就是固件自己报的那个：启动横幅里的 `app x.y.z`、`GET /health` 里的 `app_version`、以及 `GET /v1/models`。数字写在 `VERSION` 文件里，标签是 `vx.y.z`。
 
+## 0.2.1 - 2026-12-01
+
+页面补上了连续用下去需要的东西：一个重新开始的按钮、一根显示这段对话占了多少上下文的条，还有以 Token/s 为单位的速度。
+
+- `GET /` 上多了 **New conversation** 按钮。它把上面那些轮次从要发送的内容里去掉，并把面板复位；端口仍然记着自己解码过的 Token，所以新问题如果和之前某一轮相同，还是能接着算。
+- `GET /v1/models` 现在会报 `context: {"positions": 256, "prefix_positions": 105}`——客户端要判断一段对话还剩多少空间，需要的就是这两个数。页面把它画成一根条，把工具前缀和这个端口为你解码过的部分分开显示：照着页面建议的两句问下去，会读到 `233 of 256 positions`、还剩 `23`。
+- 每条回答在毫秒旁边也给出 Token/s：`prefill 1909 ms (40.9 tok/s, incl. reused) · decode 6875 ms (7.3 tok/s) · 50 tokens · first token 2509 ms · confidence 0.8709 · 60 prompt tokens reused, not decoded again`。输入处理的速度高于硬件本身约 10 Token/s 时会被标成 `incl. reused`，因为它快在接着上文算，而不是算得更快。
+- 模型、接口格式和测量方法都没有变化：`acceptance_v021.txt` 与 `bench_convcheck_v021.txt` 就是把 0.2.0 那一节里同一套检查在这个版本上重跑一遍。
+
 ## 0.2.0 - 2026-12-01
 
 回答开始一段一段地出来了，而且板子现在自带一个能在浏览器里直接对话的页面。

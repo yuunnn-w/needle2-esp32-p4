@@ -51,6 +51,8 @@ Compare changes against the 12-token number: it includes the cache filling up, w
 
 Everything above was measured again on the 0.2.0 build (`acceptance_v020.txt` for the network half, `bench_convcheck_v020.txt` for the serial half, one board, one boot each): `!bench 12` reported 1185 and 1201 ms in the same boot (99-100 ms per token, inside the spread described below), the request matrix returned the same answer hashes on both ports, `!convcheck` reported `same_ids=212/212 same_first_turn=1 same_answer=1`, two concurrent clients came in at 213 ms/token each where the 0.1.0 capture measured 215 - the same figure within the run-to-run spread - and the PC and the board still produced the same 94, 159 and 292 characters. Streaming, the page and the hardware-free tests changed what the server sends; nothing about what the model produces moved. Reading the heap after a run of streamed and ordinary requests, taken five at a time, returns to the same level (`heap_after_streams_v020.txt`): sending a piece at a time costs no memory that stays away.
 
+0.2.1 changes what the server reports (one more field in `/v1/models`) and what the page draws, and nothing in the engine. The same suite on that build (`acceptance_v021.txt`, `bench_convcheck_v021.txt`) gives 1181 and 1177 ms for `!bench 12`, the same answer hashes on both ports, `!convcheck` with `same_ids=212/212 same_answer=1`, two clients at 209-210 ms/token, a continued second turn at 2.2 s against 9.3 s cold, and answers identical to the PC; streaming measured there is +1.6% with the first token at 1836-1838 ms (`stream_cost_v021.txt`).
+
 ## How stable these numbers are
 
 Repeated runs of the same version and the same command:

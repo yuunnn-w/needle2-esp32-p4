@@ -108,7 +108,7 @@ examples/chat.py --host 192.168.0.126:8080 "dim the kitchen lights to 30 percent
 | `GET /` | 演示页：一个对话输入框、工具调用，以及一块实时显示设备在做什么的面板（页面存在固件里，不依赖任何外部资源） |
 | `GET /endpoints` | 同样的接口列表，纯文本，给终端用 |
 | `GET /health` | 是否就绪、固件版本（`app_version`）、剩余内存、IP、时钟是否已同步、当前有几个模型实例和几个端口 |
-| `GET /v1/models` | 模型信息、它的 `max_new_tokens`，以及它能调哪些工具 |
+| `GET /v1/models` | 模型信息、它的 `max_new_tokens`、它能调哪些工具，以及它的上下文（`positions`、`prefix_positions`） |
 | `POST /v1/chat/completions` | 读取 `messages`、`max_tokens`、`stream`；返回 `content`、`tool_calls`、`reasoning_content`、`usage`、`finish_reason`，以及本引擎的 `confidence` 和 `timings` |
 
 消息和响应的结构就是 OpenAI chat-completions 的结构，只是一个够得着设备能力的子集：一次一个候选；`temperature`、`n`、`top_p`、`stop`、`tools`、`tool_choice` 会被接受但忽略——解码是确定的，工具集合在编译固件时就定死了，因为 schema 是预备前缀的一部分。`GET /v1/models` 会报出这块板子带的工具，客户端可以查而不是猜。上面五个路径之外的请求都是 404。没有鉴权，也没有 TLS：这台服务器是给一个你已经信任的网络用的。
@@ -140,7 +140,18 @@ data: [DONE]
 
 ### 演示页
 
-`GET /` 返回一个自包含的 HTML（不用 CDN、不用构建、不引外部字体）：ChatGPT 风格的对话区，推理折叠在答案旁边，工具调用显示成它的 JSON；侧栏的数来自设备本身——首字延迟、每出一个 Token 就刷新的 Token/s 与 ms/Token、输入处理耗时和输入 Token 数、有多少输入 Token 是对话里已解码过所以不再解码、这次回答的置信度、每个 Token 用时的柱状图，还有从 `/health` 轮询到的内存、运行时长和版本。面板里每个数都是设备针对这次请求自己报出来的；在同一个端口接着问第二句，`reused` 就是它不用再解码的那部分。`page_two_turn_v020.txt` 就是在页面里连问两句的记录：第二句的 78 个输入 Token 里有 60 个是复用的，所以它的输入处理只花了 1.9 秒。
+`GET /` 返回一个自包含的 HTML（不用 CDN、不用构建、不引外部字体）：ChatGPT 风格的对话区，推理折叠在答案旁边，工具调用显示成它的 JSON；侧栏的数来自设备本身——首字延迟、每出一个 Token 就刷新的 Token/s 与 ms/Token、输入处理耗时和输入 Token 数、有多少输入 Token 是对话里已解码过所以不再解码、这次回答的置信度、每个 Token 用时的柱状图，还有从 `/health` 轮询到的内存、运行时长和版本。面板里每个数都是设备针对这次请求自己报出来的；在同一个端口接着问第二句，`reused` 就是它不用再解码的那部分。`page_two_turn_v021.txt` 就是在页面里连问两句的记录：第二句的 78 个输入 Token 里有 60 个是复用的，所以它的输入处理只花了 1.9 秒。
+
+下面还有一节是这段对话本身：它占了模型上下文窗口的多少，用一根条画出来，其中工具前缀和端口为你解码过的部分是分开显示的，另外还有轮数和“在开始丢弃最早那些没被钉住的 Token 之前还剩多少位置”。这些数来自 `/v1/models`（`context.positions`、`context.prefix_positions`）和每次回答里的 `usage`。标题栏上的 “New conversation” 是重新开始：页面不再带上上面那些轮次，面板也复位。
+
+每条回答下面都有一行自己的数据，两种单位都给：
+
+```
+prefill 1909 ms (40.9 tok/s, incl. reused) · decode 6875 ms (7.3 tok/s) · 50 tokens ·
+first token 2509 ms · confidence 0.8709 · 60 prompt tokens reused, not decoded again
+```
+
+输入处理的速度超过这台机器本身的约 10 Token/s 时会被标成 `incl. reused`——它快是因为接着上文算，不是因为设备变快了。
 
 页面就是 `main/web/index.html`，编译时嵌进固件，返回的字节和仓库里的文件完全一致。
 
@@ -150,7 +161,7 @@ data: [DONE]
 
 只有请求里的对话和这个端口已经解码的 Token 一字不差时才复用，客户端把同一个端口给出的回答原样带回来就是这种情况。历史被改写、这个端口中间跑过测试或另一段对话、或者客户端改了助手说过的话，都会退回到重新解码，结果不变，只是慢。`docs/benchmarks.zh-CN.md` 里有第二轮带复用和不带复用的实测耗时；串口命令 `!convcheck` 证明“从记下的 Token 接着算”和“把这些 Token 重新算一遍”得到的回答逐 Token 相同。
 
-最后一条消息必须来自 user。一个请求最多带 4 条消息，一条消息的正文最长 2048 字节，整个请求体最长 6 KB——超了就返回 400，不会把提示截短了再回答。`system`、`tool`、`function` 这几种角色不在本模型的提示格式里（工具 schema 在启动时就已经渲染固定），带上它们的请求同样返回 400。模型一次能看 256 个位置，工具前缀固定占住其中 105 个，所以同时留在缓存里的对话大约只有 150 个 Token。再长就会像单个长请求一样，由引擎的定长窗口丢掉最早那些没被钉住的内容；一段对话超过一个端口能记下的 1024 个 Token 时，它就不再记了。
+最后一条消息必须来自 user。一个请求最多带 4 条消息，一条消息的正文最长 2048 字节，整个请求体最长 6 KB——超了就返回 400，不会把提示截短了再回答。`system`、`tool`、`function` 这几种角色不在本模型的提示格式里（工具 schema 在启动时就已经渲染固定），带上它们的请求同样返回 400。模型一次能看 256 个位置，工具前缀固定占住其中 105 个，所以同时留在缓存里的对话大约只有 150 个 Token——这两个数都在 `GET /v1/models` 的 `context.positions` 和 `context.prefix_positions` 里，客户端可以自己算还剩多少，不用写死。再长就会像单个长请求一样，由引擎的定长窗口丢掉最早那些没被钉住的内容；一段对话超过一个端口能记下的 1024 个 Token 时，它就不再记了。
 
 ## 改动怎么验收
 

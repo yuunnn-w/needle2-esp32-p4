@@ -4,6 +4,15 @@
 
 Version numbers are the ones the firmware reports: the boot banner (`app x.y.z`), `GET /health` → `app_version`, and `GET /v1/models`. The number lives in the `VERSION` file, and the release tag is `vx.y.z`.
 
+## 0.2.1 - 2026-12-01
+
+The page gets what you need to keep using it: a way to start over, a picture of how much of the model's window the conversation is taking, and rates in tokens per second.
+
+- `GET /` has a **New conversation** button. It drops the turns above from what the page sends and resets the panel; the port still holds what it decoded, so a question that repeats an earlier one can still be continued from it.
+- `GET /v1/models` now reports `context: {"positions": 256, "prefix_positions": 105}` - the two numbers a client needs in order to say how much room a conversation has left. The page draws that as a bar with the tool prefix marked out separately from what the port decoded for you: the two turns the page suggests read `233 of 256 positions`, `23 left`.
+- Every answer now shows tokens per second beside the milliseconds: `prefill 1909 ms (40.9 tok/s, incl. reused) · decode 6875 ms (7.3 tok/s) · 50 tokens · first token 2509 ms · confidence 0.8709 · 60 prompt tokens reused, not decoded again`. A prompt rate above the hardware's ~10 tok/s is labelled `incl. reused`, because it comes from continuing a conversation rather than from going faster.
+- Nothing about the model, the wire format or the measurements changed: `acceptance_v021.txt` and `bench_convcheck_v021.txt` are the same suite the 0.2.0 section describes, run again on this build.
+
 ## 0.2.0 - 2026-12-01
 
 The answer comes out a piece at a time, and the board now serves a page you can talk to in a browser.
