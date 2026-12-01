@@ -1,0 +1,47 @@
+menu "Needle inference server"
+
+    config NEEDLE_HTTP_PORT
+        int "HTTP port"
+        default 8080
+        help
+            The board serves /v1/chat/completions and /health on this port of its
+            Wi-Fi address, and on the next one when a second model instance is
+            resident (see NEEDLE_SESSIONS).
+
+    config NEEDLE_SESSIONS
+        int "Model instances kept resident (1 or 2)"
+        range 1 2
+        default 2
+        help
+            One instance gives every request both cores, which is the fastest a
+            single request gets. Two instances answer two clients at the same time,
+            one core each, and cost 5.4 MB of PSRAM and a second HTTP port; two is
+            the most this board holds. A request that is the only one in flight
+            still uses both cores either way. `!sessions 1|2` changes it at
+            runtime, and docs/benchmarks.md carries both measurements.
+
+    config NEEDLE_SNTP
+        bool "Set the clock from NTP once the board is on the network"
+        default y
+
+    config NEEDLE_SNTP_SERVER
+        string "NTP server"
+        depends on NEEDLE_SNTP
+        default "pool.ntp.org"
+
+    config NEEDLE_WIFI_MAX_RETRY
+        int "Quick reconnect attempts before switching to a slow retry"
+        default 10
+        help
+            After the access point has been unreachable this many times the board
+            stops retrying at once and tries again every NEEDLE_WIFI_RETRY_S
+            seconds instead. It does not give up on its own, so a board powered
+            on before its router is ready comes online by itself once the router
+            is.
+
+    config NEEDLE_WIFI_RETRY_S
+        int "Seconds between slow reconnect attempts"
+        range 5 600
+        default 15
+
+endmenu

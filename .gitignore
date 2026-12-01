@@ -1,0 +1,26 @@
+# Build output and generated configuration
+build/
+build-host/
+build-host-*/
+managed_components/
+sdkconfig
+sdkconfig.old
+*.pyc
+__pycache__/
+
+# Model weights: downloaded by tools/get_model.sh, identified in docs/models.md
+models/*.cact
+
+# Serial captures from a working session. docs/ names them so every number can be
+# traced to the run it came from; the captures themselves stay on the machine that
+# measured them (they carry LAN addresses and local paths). Every one can be
+# regenerated with the commands the docs quote.
+docs/evidence/
+
+# Logs of runs that were not turned into evidence.
+logs/
+
+# A network built into the firmware on one machine: copy
+# main/wifi_local.example.cmake to main/wifi_local.cmake to use the same idea.
+# Nothing private is tracked, and the pushed repository has no SSID or password.
+main/wifi_local.cmake

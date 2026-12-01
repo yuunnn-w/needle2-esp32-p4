@@ -1,0 +1,7 @@
+dependencies:
+  # ESP32-P4 has no radio. The module's ESP32-C6 is driven over SDIO by
+  # ESP-Hosted, which provides the esp_wifi API through esp_wifi_remote.
+  espressif/esp_hosted:
+    version: "^3.0"
+    rules:
+      - if: "target in [esp32p4]"

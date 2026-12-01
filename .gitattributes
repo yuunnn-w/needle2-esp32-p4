@@ -1,0 +1,8 @@
+# Keep line endings as they are in the repository: the shell scripts and the C
+# sources are written and tested with LF, and CRLF checkouts on Windows break the
+# scripts.
+* text=auto eol=lf
+*.cact binary
+*.png binary
+*.bin binary
+*.elf binary

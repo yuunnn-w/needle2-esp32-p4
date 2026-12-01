@@ -1,0 +1,23 @@
+[
+  {
+    "name": "set_brightness",
+    "description": "Set a room's light brightness as a percentage",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "room": {
+          "type": "string",
+          "enum": ["kitchen", "living_room", "bedroom", "bathroom"],
+          "description": "which room"
+        },
+        "percent": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "brightness percentage, 0 turns the lights off"
+        }
+      },
+      "required": ["room", "percent"]
+    }
+  }
+]
