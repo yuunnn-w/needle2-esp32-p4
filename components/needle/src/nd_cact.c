@@ -70,6 +70,21 @@ int nd_cact_open(nd_cact *c, const void *blob, size_t size)
         c->directory = b + dir_off;
         c->n         = c->h.num_tensors;
     }
+
+    /* Every record has to lie inside the bytes we were given. A model copied
+     * from flash short, or a partition written by an older tool, would otherwise
+     * parse and then read past the end of the buffer - a wrong answer rather
+     * than an error. Checked once here so the caller can trust the directory. */
+    {
+        uint32_t i;
+        for (i = 0; i < c->n; i++) {
+            nd_tensor t;
+            if (nd_cact_tensor(c, i, &t) != 0)
+                return -6;
+            if (t.offset > size || t.nbytes > size - t.offset)
+                return -6;
+        }
+    }
     return 0;
 }
 

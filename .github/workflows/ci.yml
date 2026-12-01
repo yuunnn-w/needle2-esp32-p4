@@ -26,6 +26,9 @@ jobs:
       - name: Fetch the weights
         run: tools/get_model.sh needle2
 
+      - name: Engine unit tests
+        run: ./build-host/engine_tests models/needle2.cact tools/lights.json
+
       - name: Answers must match the recorded ones
         run: python3 tools/pc_check.py
 

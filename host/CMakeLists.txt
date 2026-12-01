@@ -62,3 +62,10 @@ endif()
 
 add_executable(needle_host harness.c)
 target_link_libraries(needle_host PRIVATE needle_engine)
+
+# The engine tests: same library, no hardware. Built here because this is the
+# CMake project that already compiles the engine portably; run it with
+#   ./build-host/engine_tests models/needle2.cact tools/lights.json
+add_executable(engine_tests ${CMAKE_CURRENT_SOURCE_DIR}/../tests/engine_tests.c)
+target_include_directories(engine_tests PRIVATE ${ENGINE}/include)
+target_link_libraries(engine_tests PRIVATE needle_engine)
