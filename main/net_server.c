@@ -952,8 +952,10 @@ static esp_err_t h_models(httpd_req_t *req)
     snprintf(head, sizeof(head),
              "{\"object\":\"list\",\"data\":[{\"id\":\"%s\",\"object\":\"model\","
              "\"created\":0,\"owned_by\":\"cactus\",\"version\":\"%s\","
-             "\"max_new_tokens\":%d,\"tools\":",
-             engine_model_name(), engine_app_version(), engine_max_new_tokens());
+             "\"max_new_tokens\":%d,"
+             "\"context\":{\"positions\":%d,\"prefix_positions\":%d},\"tools\":",
+             engine_model_name(), engine_app_version(), engine_max_new_tokens(),
+             engine_context_positions(), engine_prefix_positions());
     sb_add(&s, head);
     sb_add(&s, engine_tools_json());
     sb_add(&s, "}]}");

@@ -57,6 +57,11 @@ bool        engine_ready(void);
 const char *engine_model_name(void);
 const char *engine_tools_json(void);
 int         engine_max_new_tokens(void);
+/* How many positions the model attends to at once, and how many of those the tool
+ * prefix takes before any request arrives. A client needs both to know how much of
+ * a conversation still fits. Both are 0 until the model is loaded and primed. */
+int         engine_context_positions(void);
+int         engine_prefix_positions(void);
 /* The version this image was built with, from the VERSION file. */
 const char *engine_app_version(void);
 /* The longest turn text the engine will take rather than quietly cut. */

@@ -3602,6 +3602,8 @@ bool        engine_ready(void) { return s_model_ready; }
 const char *engine_model_name(void) { return "needle2"; }
 const char *engine_tools_json(void) { return TOOLS_JSON; }
 int         engine_max_new_tokens(void) { return MAX_NEW; }
+int         engine_context_positions(void) { return (int)s_model.window; }
+int         engine_prefix_positions(void)  { return (int)s_prefix_n; }
 const char *engine_app_version(void) { return esp_app_get_description()->version; }
 int         engine_max_text_bytes(void) { return SESS_TEXT_MAX; }
 int         engine_sessions(void) { return s_sessions; }

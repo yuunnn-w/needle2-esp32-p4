@@ -4,7 +4,10 @@
   the internet - no fonts, no scripts, no CSS from a CDN. It talks to the same
   /v1/chat/completions endpoint the tools do, with stream: true, and shows what
   the device is doing while it answers: first token, per-token cadence, how much
-  of the prompt it did not have to decode again, and the memory it has left.
+  of the prompt it did not have to decode again, how much of the model's window
+  the conversation takes up, and the memory it has left. "New conversation"
+  drops the turns above from what gets sent, so you can start over on the same
+  port.
 -->
 <html lang="en">
 <head>
@@ -68,7 +71,19 @@
   button { border: 0; border-radius: 10px; padding: 0 16px; background: var(--accent);
            color: #fff; font: inherit; cursor: pointer; }
   button[disabled] { opacity: .5; cursor: default; }
+  button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--line);
+                 padding: 5px 10px; font-size: 12.5px; border-radius: 8px; margin-left: auto; }
+  button.ghost:hover { color: var(--ink); border-color: var(--muted); }
   .hint { max-width: 760px; margin: 8px auto 0; color: var(--muted); font-size: 12px; }
+
+  .ctx { display: flex; height: 10px; border-radius: 6px; overflow: hidden;
+         background: var(--line); margin: 4px 0 2px; }
+  .ctx i { display: block; height: 100%; }
+  .ctx .prefix { background: repeating-linear-gradient(135deg, var(--muted) 0 2px,
+                 transparent 2px 5px); opacity: .55; }
+  .ctx .talk { background: var(--bar); }
+  .ctx .talk.near { background: var(--warn); }
+  .ctx .talk.over { background: var(--bad); }
 
   aside { border-left: 1px solid var(--line); background: var(--panel); padding: 14px;
           overflow-y: auto; font-size: 13px; }
@@ -91,6 +106,7 @@
     <span class="dot" id="dot"></span>
     <b>needle2</b>
     <span class="sub" id="who">ESP32-P4 · 27 layers · 512 hidden · PSRAM</span>
+    <button class="ghost" id="new" type="button" title="forget this conversation and start one">New conversation</button>
   </header>
 
   <main>
@@ -110,6 +126,16 @@
   </main>
 
   <aside>
+    <div class="sec">
+      <h2>this conversation</h2>
+      <div class="k"><span>context used</span><b id="c_used">–</b></div>
+      <div class="ctx"><i class="prefix" id="c_prefix"></i><i class="talk" id="c_talk"></i></div>
+      <div class="k"><span>turns</span><b id="c_turns">0</b></div>
+      <div class="k"><span>left in the window</span><b id="c_left">–</b></div>
+      <div class="fine" id="c_fine">stripes are the tool prefix, which every request
+        carries before you type; the solid part is what this port has decoded for this
+        conversation. Past the window the oldest unpinned tokens are dropped.</div>
+    </div>
     <div class="sec">
       <h2>this answer</h2>
       <div class="k"><span>first token</span><b id="m_ttft">–</b></div>
@@ -169,6 +195,57 @@
     }).catch(function () { dot.className = "dot"; });
   }
   poll(); setInterval(poll, 10000);
+
+  /* ---- how much of the model's window this conversation takes ----
+   * /v1/models says how many positions the model attends to and how many of them
+   * the tool prefix holds before anybody types. A reply's usage says how long the
+   * conversation is, so the two together say how much of the window is used. */
+  var ctx = { positions: 0, prefix: 0, used: 0, turns: 0 };
+
+  function loadModel() {
+    fetch("/v1/models").then(function (r) { return r.json(); }).then(function (d) {
+      var m = (d.data || [])[0] || {}, c = m.context || {};
+      ctx.positions = c.positions || 0;
+      ctx.prefix = c.prefix_positions || 0;
+      if (!ctx.used) ctx.used = ctx.prefix;
+      drawCtx();
+      /* A page opened while the board is still loading its model gets an empty
+       * answer here; the numbers arrive a few seconds later on their own. */
+      if (!ctx.positions) setTimeout(loadModel, 10000);
+    }).catch(function () {
+      if (!ctx.positions) setTimeout(loadModel, 10000);
+    });
+  }
+
+  function pct(n) {
+    return Math.max(0, Math.min(100, (n / (ctx.positions || 1)) * 100)).toFixed(2) + "%";
+  }
+
+  /* A rate in the device's own units, from the numbers it reported. A prompt that
+   * was partly taken from the conversation is faster per token than the hardware,
+   * which is worth saying out loud rather than leaving the reader to notice. */
+  function rate(tokens, ms, note) {
+    if (!tokens || !ms) return "";
+    return " (" + (tokens / (ms / 1000)).toFixed(1) + " tok/s" + (note || "") + ")";
+  }
+
+  function drawCtx() {
+    if (!ctx.positions) { set("c_used", "waiting for /v1/models"); return; }
+    el("c_prefix").style.width = pct(ctx.prefix);
+    el("c_talk").style.width = pct(ctx.used - ctx.prefix);
+    el("c_talk").className = "talk" + (ctx.used > ctx.positions ? " over"
+                                     : ctx.used > ctx.positions - 32 ? " near" : "");
+    set("c_used", ctx.used + " of " + ctx.positions + " positions");
+    set("c_turns", String(ctx.turns));
+    set("c_left", String(Math.max(0, ctx.positions - ctx.used)) + " positions");
+  }
+  loadModel();
+
+  function clearAnswerPanel() {
+    ["m_ttft", "m_tps", "m_mstok", "m_pre", "m_pt", "m_cached", "m_conf"]
+      .forEach(function (id) { set(id, "–"); });
+    marks = []; draw();
+  }
 
   /* ---- the transcript ---- */
   function row(role) {
@@ -264,18 +341,29 @@
         }
         if (d.usage) {
           var u = d.usage, t = d.timings || {};
-          var n = u.completion_tokens || 0, dt = t.decode_ms || 0;
+          var n = u.completion_tokens || 0, dt = t.decode_ms || 0, pt = u.prompt_tokens || 0;
+          var pre_ms = t.prefill_ms || 0;
+          var cached = ((u.prompt_tokens_details || {}).cached_tokens) || 0;
+          var decRate = n && dt ? (n / (dt / 1000)).toFixed(2) + " tok/s" : "–";
           set("m_ttft", (t.first_token_ms || 0) + " ms");
-          set("m_tps", n && dt ? (n / (dt / 1000)).toFixed(2) + " tok/s" : "–");
+          set("m_tps", decRate);
           set("m_mstok", n && dt ? Math.round(dt / n) + " ms" : "–");
-          set("m_pre", (t.prefill_ms || 0) + " ms (" + u.prompt_tokens + " tok)");
-          set("m_pt", String(u.prompt_tokens));
-          set("m_cached", String(((u.prompt_tokens_details || {}).cached_tokens) || 0));
+          set("m_pre", pre_ms + " ms" + rate(pt, pre_ms, cached ? ", incl. reused" : "") +
+                       " · " + pt + " tok");
+          set("m_pt", String(pt));
+          set("m_cached", String(cached));
           set("m_conf", d.confidence);
-          meta.textContent = "prefill " + (t.prefill_ms || 0) + " ms · decode " + dt + " ms · " +
-                             n + " tokens · first token " + (t.first_token_ms || 0) + " ms · confidence " + d.confidence +
-                             (u.prompt_tokens_details && u.prompt_tokens_details.cached_tokens
-                              ? " · " + u.prompt_tokens_details.cached_tokens + " prompt tokens reused, not decoded again" : "");
+          meta.textContent = "prefill " + pre_ms + " ms" +
+                             rate(pt, pre_ms, cached ? ", incl. reused" : "") +
+                             " · decode " + dt + " ms" + rate(n, dt) +
+                             " · " + n + " tokens · first token " + (t.first_token_ms || 0) +
+                             " ms · confidence " + d.confidence +
+                             (cached ? " · " + cached + " prompt tokens reused, not decoded again" : "");
+          /* What this port is now holding for this conversation: the prefix every
+           * request carries, the turns it was sent, and what it answered. */
+          ctx.used = ctx.prefix + pt + n;
+          ctx.turns++;
+          drawCtx();
         }
         if (d.choices && d.choices[0] && d.choices[0].finish_reason) {
           history.push({ role: "assistant", content: assistantText || null,
@@ -323,13 +411,29 @@
   q.addEventListener("input", function () {
     q.style.height = "auto"; q.style.height = Math.min(120, q.scrollHeight) + "px";
   });
+  /* ---- start over ---- */
+  function clearConversation() {
+    if (busy) return;
+    history = [];                 /* the next message is sent on its own */
+    ctx.turns = 0;
+    ctx.used = ctx.prefix;
+    log.innerHTML = "";
+    var r = row("assistant");
+    r.querySelector(".say").textContent =
+      "Conversation cleared. The next message goes to the port by itself, without the turns above it.";
+    clearAnswerPanel();
+    drawCtx();
+    q.focus();
+  }
+  el("new").addEventListener("click", clearConversation);
+
   document.getElementById("f").addEventListener("submit", function (e) {
     e.preventDefault();
     var t = q.value.trim();
     if (!t || busy) return;
-    busy = true; go.disabled = true; q.value = ""; q.style.height = "auto";
+    busy = true; go.disabled = true; el("new").disabled = true; q.value = ""; q.style.height = "auto";
     hint.textContent = "answering…";
-    send(t).then(function () { busy = false; go.disabled = false; hint.textContent =
+    send(t).then(function () { busy = false; go.disabled = false; el("new").disabled = false; hint.textContent =
       "Enter sends, Shift+Enter adds a line. The conversation stays on this port, so a follow-up turn only pays for its new tokens."; });
   });
 })();
