@@ -4,6 +4,11 @@ idf_component_register(SRCS "main.c" "net_server.c"
                                 esp_partition esp_driver_dma esp_app_format
                                 esp_wifi esp_netif esp_event esp_http_server nvs_flash)
 
+# The demo page the board serves at /. It lives in flash as bytes, so the page
+# works with no internet and no build-time escaping step; the two symbols below
+# are the start and one past the end of the file.
+target_add_binary_data(${COMPONENT_LIB} "web/index.html" BINARY)
+
 # A machine can keep its own network out of the repository: put it in
 # main/wifi_local.cmake (not tracked - see wifi_local.example.cmake). CMake reads
 # that file when it configures and generates wifi_local.h from wifi_local.h.in,

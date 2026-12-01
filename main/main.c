@@ -3214,7 +3214,8 @@ static bool generate_reply(nd_session *sx, const nd_turn *tv, int ntv,
                            char *out, size_t out_cap,
                            int max_new, int verbose, uint32_t *prefill_out,
                            uint32_t *decode_out, double *pre_ms_out, double *dec_ms_out,
-                           float *conf_out, uint32_t *cached_out)
+                           float *conf_out, uint32_t *cached_out,
+                           engine_token_cb on_token, void *on_token_ud)
 {
     nd_model   *m     = sx->m;
     uint32_t   *cand  = sx->cand;
@@ -3224,7 +3225,7 @@ static bool generate_reply(nd_session *sx, const nd_turn *tv, int ntv,
     uint32_t    produced = 0, w = 0, n = 0, start, fed;
     int64_t     t0;
     double      pre_ms = 0.0, dec_ms = 0.0;
-    int         t, spliced = 0;
+    int         t, spliced = 0, stopped = 0;
 
     out[0] = '\0';
     if (max_new < 1)
@@ -3378,6 +3379,7 @@ static bool generate_reply(nd_session *sx, const nd_turn *tv, int ntv,
             }
             lg = nd_model_step_hidden(m, forced[fi]);
             conv_add(sx, forced[fi]);
+            if (on_token && !on_token(on_token_ud, pc)) { stopped = 1; break; }
         }
     }
 
@@ -3415,9 +3417,15 @@ static bool generate_reply(nd_session *sx, const nd_turn *tv, int ntv,
         produced++;
         lg = nd_model_step_hidden(m, id);
         conv_add(sx, id);
+        if (on_token && !on_token(on_token_ud, piece)) { stopped = 1; break; }
     }
     out[w] = '\0';
     dec_ms = (esp_timer_get_time() - t0) / 1000.0;
+    if (stopped) {
+        printf("EVT stream stopped session=%d after=%u ms=%.0f\n",
+               (int)(sx - s_sess), (unsigned)produced, dec_ms);
+        fflush(stdout);
+    }
 
     /* What the next request on this lane has to find unchanged to continue from
      * here rather than decode these turns again. */
@@ -3504,18 +3512,18 @@ static void cmd_convcheck(void)
     }
 
     if (generate_reply(s0, &q1, 1, first, SESS_ANS_MAX, MAX_NEW, 0,
-                       NULL, NULL, NULL, NULL, NULL, NULL) &&
+                       NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL) &&
         generate_reply(s1, &q1, 1, again, SESS_ANS_MAX, MAX_NEW, 0,
-                       NULL, NULL, NULL, NULL, NULL, NULL)) {
+                       NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)) {
         const nd_turn asst = { "assistant", first };
         const nd_turn two[3] = { q1, asst, q2 };
         int was = s1->conv_force_cold;
 
         s1->conv_force_cold = 1;
         ok = generate_reply(s0, two, 3, kept, SESS_ANS_MAX, MAX_NEW, 0,
-                            &pk, &gk, &mk, NULL, &fk, &ck) &&
+                            &pk, &gk, &mk, NULL, &fk, &ck, NULL, NULL) &&
              generate_reply(s1, two, 3, cold, SESS_ANS_MAX, MAX_NEW, 0,
-                            &pc, &gc, &mc, NULL, &fc, &cc);
+                            &pc, &gc, &mc, NULL, &fc, &cc, NULL, NULL);
         s1->conv_force_cold = was;
     }
 
@@ -3552,7 +3560,7 @@ static void run_inference(const char *query)
     if (!sx)
         return;
     bool ok = generate_reply(sx, &tv, 1, out, sizeof(out), MAX_NEW, 1,
-                             NULL, NULL, NULL, NULL, NULL, NULL);
+                             NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
     session_release(sx);
     if (!ok)
         return;
@@ -3578,7 +3586,7 @@ bool engine_generate_turns(const nd_turn *tv, int ntv, engine_reply *rep, int la
                              rep->max_new_tokens > 0 ? rep->max_new_tokens : MAX_NEW, 0,
                              rep->prefill_tokens, rep->decode_tokens,
                              rep->prefill_ms, rep->decode_ms, rep->confidence,
-                             rep->cached_tokens);
+                             rep->cached_tokens, rep->on_token, rep->on_token_ud);
     session_release(sx);
     return ok;
 }

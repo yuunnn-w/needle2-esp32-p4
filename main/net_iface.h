@@ -18,6 +18,14 @@ typedef struct {
     const char *text;
 } nd_turn;
 
+/* A piece of generated text, in the order the model produced it - the marked
+ * regions (<think>, <tool_call>) are still in it, exactly as they arrive. Set on
+ * a request to have the answer streamed out of the engine while it is being
+ * written; the engine's own semantics are unchanged either way. Return 0 from
+ * the callback to stop generating (what a browser tab closing turns into),
+ * non-zero to continue. */
+typedef int (*engine_token_cb)(void *ud, const char *piece);
+
 typedef struct {
     char    *text;             /* full generated text, NUL-terminated */
     size_t   text_cap;
@@ -28,6 +36,8 @@ typedef struct {
     double   *decode_ms;
     uint32_t *cached_tokens;   /* prompt tokens this lane did not decode again */
     int      max_new_tokens;   /* in: cap on generated tokens */
+    engine_token_cb on_token;  /* in: stream as it goes, or NULL */
+    void     *on_token_ud;
 } engine_reply;
 
 /* Safe to call from another task. `lane` is the listener the request arrived on

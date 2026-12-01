@@ -814,14 +814,14 @@ static int conversation_from_body(const char *body, char *buf, size_t buf_cap,
  * stack also carries the whole inference call. */
 /* Returns how many calls were written; the caller drops the key when that is
  * zero, so a malformed array never shows up as an empty tool_calls. */
-static int emit_tool_calls(sb_t *s, const char *array, char *scratch)
+static int emit_tool_calls(sb_t *s, const char *array, char *scratch, bool lead_comma)
 {
     char *elem = scratch;
     char *raw  = scratch + 512;
     int index = 0;
     const char *p = array;
 
-    sb_add(s, ",\"tool_calls\":[");
+    sb_add(s, lead_comma ? ",\"tool_calls\":[" : "\"tool_calls\":[");
     while ((p = strchr(p, '{')) != NULL) {
         const char *end = brace_end(p);
         char name[64];
@@ -974,6 +974,200 @@ static int request_lane(const httpd_req_t *req)
     return (ctx > 0) ? (int)ctx - 1 : 0;
 }
 
+/* ------------------------------------------------------------ streaming out
+ *
+ * The OpenAI streaming shape: a run of `chat.completion.chunk` events, each with
+ * a small delta, then finish_reason, then an event with usage, then [DONE].
+ *
+ * The engine hands the answer over piece by piece with the model's own markers
+ * in it, so the stream is split into the fields OpenAI defines - `content` and
+ * `reasoning_content` - and the call block is carried as its text in
+ * `tool_call_text`. The parsed `tool_calls` array arrives in the last event,
+ * which is where a non-streaming reply puts it: a client that only understands
+ * the standard fields still sees the reasoning and the answer live, and the
+ * calls as text, and neither path changes what the model produced. */
+/* One delta event at a time. sse_scan() never hands out more than 255 bytes, and
+ * the worst case for the escaper is 6 bytes per byte, so this covers a delta with
+ * the event's own JSON around it and nothing dynamic about it. */
+#define SSE_ESC_MAX 2048
+
+typedef struct {
+    httpd_req_t *req;
+    char   *raw;              /* everything produced so far, for the last event */
+    size_t  raw_cap;
+    size_t  raw_n;
+    size_t  sent;             /* bytes of raw already classified and sent */
+    int     region;           /* 0 answer, 1 think, 2 tool_call */
+    char   *esc;              /* scratch for one escaped delta */
+    const char *id;
+    long long created;
+    int64_t t_start;
+    long   first_ms;          /* time to the first visible piece, -1 = none yet */
+    bool   bad;               /* the socket is gone */
+} sse_t;
+
+/* JSON-escape src into dst, which has room for cap bytes including the NUL. The
+ * return value is what the escaped text would have needed, so a caller can tell
+ * a complete delta from one that was cut off - a silent cut here would be a
+ * different answer than the same request without `"stream"`. */
+static size_t json_escape_into(char *dst, size_t cap, const char *src)
+{
+    size_t o = 0, want = 0;
+    /* keep the last byte for the NUL */
+#define PUT(c) do { want++; if (o + 1 < cap) dst[o++] = (char)(c); } while (0)
+    for (const unsigned char *p = (const unsigned char *)src; *p; p++) {
+        switch (*p) {
+        case '"':  PUT('\\'); PUT('"');  break;
+        case '\\': PUT('\\'); PUT('\\'); break;
+        case '\n': PUT('\\'); PUT('n');  break;
+        case '\r': PUT('\\'); PUT('r');  break;
+        case '\t': PUT('\\'); PUT('t');  break;
+        default:
+            if (*p < 0x20) {
+                char u[7];
+                snprintf(u, sizeof(u), "\\u%04x", *p);
+                for (int i = 0; i < 6; i++) PUT(u[i]);
+            } else {
+                PUT(*p);
+            }
+        }
+    }
+    dst[o] = 0;
+    return want;
+#undef PUT
+}
+
+static bool sse_event(httpd_req_t *req, const char *json)
+{
+    if (httpd_resp_send_chunk(req, "data: ", 6) != ESP_OK) return false;
+    if (httpd_resp_send_chunk(req, json, strlen(json)) != ESP_OK) return false;
+    if (httpd_resp_send_chunk(req, "\n\n", 2) != ESP_OK) return false;
+    return true;
+}
+
+/* The last frame of a stream. `[DONE]` is the marker a client reads as the end of
+ * the answer; the zero-length chunk is what ends the HTTP body, and without it a
+ * client that waits for that - `curl` with no timeout - sits there after the
+ * answer has already arrived in full. */
+static bool sse_done(httpd_req_t *req)
+{
+    if (!sse_event(req, "[DONE]"))
+        return false;
+    return httpd_resp_send_chunk(req, NULL, 0) == ESP_OK;
+}
+
+/* One delta event, assembled whole before it is sent: an SSE frame is one
+ * `data:` line, so the JSON of an event must not be split across frames. */
+static void sse_delta(sse_t *s, const char *field, const char *text)
+{
+    char   head[320];
+    size_t hn, tn, room;
+
+    hn = (size_t)snprintf(head, sizeof(head),
+                          "{\"id\":\"%s\",\"object\":\"chat.completion.chunk\",\"created\":%lld,"
+                          "\"model\":\"%s\",\"choices\":[{\"index\":0,\"delta\":{\"%s\":\"",
+                          s->id, s->created, engine_model_name(), field);
+    room = SSE_ESC_MAX - hn - 8;              /* the closing 6 bytes + NUL */
+    if (hn >= sizeof(head) || room < 64) {
+        s->bad = true;                        /* the event would be malformed */
+        return;
+    }
+    tn = json_escape_into(s->esc + hn, room, text);
+    if (tn > room - 1) {
+        s->bad = true;                        /* ...or cut short */
+        return;
+    }
+    memcpy(s->esc, head, (size_t)hn);
+    strcpy(s->esc + hn + tn, "\"}}]}");
+    if (!sse_event(s->req, s->esc))
+        s->bad = true;
+}
+
+/* A tag can arrive split across two pieces, so classify only up to the last
+ * byte that cannot be the beginning of one. */
+static size_t sse_safe_boundary(const sse_t *s, bool final)
+{
+    if (final)
+        return s->raw_n;
+    for (size_t i = s->raw_n; i-- > 0;) {
+        if (s->raw[i] != '<')
+            continue;
+        if (s->raw_n - i < 12)          /* longest tag: <tool_call> */
+            return i;
+    }
+    return s->raw_n;
+}
+
+/* The field a piece of text belongs to, by the marker the model put around it. */
+static const char *sse_field(int region)
+{
+    return region == 1 ? "reasoning_content" : region == 2 ? "tool_call_text" : "content";
+}
+
+static void sse_scan(sse_t *s, size_t upto)
+{
+    char run[256];
+    size_t rn = 0, i = s->sent;
+
+    while (i < upto && !s->bad) {
+        const char *p = s->raw + i;
+        int tag = 0, next = s->region;
+
+        if (*p == '<') {
+            if (!memcmp(p, THINK_OPEN, sizeof(THINK_OPEN) - 1))        tag = sizeof(THINK_OPEN) - 1,   next = 1;
+            else if (!memcmp(p, THINK_CLOSE, sizeof(THINK_CLOSE) - 1)) tag = sizeof(THINK_CLOSE) - 1,  next = 0;
+            else if (!memcmp(p, CALL_OPEN, sizeof(CALL_OPEN) - 1))     tag = sizeof(CALL_OPEN) - 1,    next = 2;
+            else if (!memcmp(p, CALL_CLOSE, sizeof(CALL_CLOSE) - 1))   tag = sizeof(CALL_CLOSE) - 1,   next = 0;
+        }
+        if (tag) {
+            if (rn) { run[rn] = 0; sse_delta(s, sse_field(s->region), run); rn = 0; }
+            s->region = next;
+            i += (size_t)tag;
+            continue;
+        }
+        if (rn + 1 >= sizeof(run)) {
+            run[rn] = 0;
+            sse_delta(s, sse_field(s->region), run);
+            rn = 0;
+        }
+        run[rn++] = *p;
+        i++;
+    }
+    if (rn && !s->bad) {
+        run[rn] = 0;
+        sse_delta(s, sse_field(s->region), run);
+    }
+    s->sent = i;
+}
+
+static int sse_token_cb(void *ud, const char *piece)
+{
+    sse_t *s = ud;
+    size_t len = strlen(piece);
+
+    if (s->bad)
+        return 0;
+    if (s->raw_n + len >= s->raw_cap)
+        return 0;                       /* the text is capped: end the answer */
+    memcpy(s->raw + s->raw_n, piece, len + 1);
+    s->raw_n += len;
+    sse_scan(s, sse_safe_boundary(s, false));
+    if (s->first_ms < 0 && s->sent)
+        s->first_ms = (long)((esp_timer_get_time() - s->t_start) / 1000);
+    return s->bad ? 0 : 1;
+}
+
+static bool json_bool(const char *from, const char *key, bool *out)
+{
+    const char *p = json_value(from, key);
+
+    if (!p)
+        return false;
+    if (!strncmp(p, "true", 4)) { *out = true;  return true; }
+    if (!strncmp(p, "false", 5)) { *out = false; return true; }
+    return false;
+}
+
 static esp_err_t h_chat(httpd_req_t *req)
 {    char *body  = heap_caps_malloc(NET_BODY_MAX, MALLOC_CAP_SPIRAM);
     char *query = heap_caps_malloc(NET_TURNS * NET_TEXT_MAX, MALLOC_CAP_SPIRAM);
@@ -987,6 +1181,13 @@ static esp_err_t h_chat(httpd_req_t *req)
                                      MALLOC_CAP_SPIRAM);
     nd_turn tv[NET_TURNS];
     esp_err_t rv = 0;
+    char chat_id[48];
+    char *sse_esc = NULL;
+    sse_t sse;
+
+    memset(&sse, 0, sizeof(sse));
+    snprintf(chat_id, sizeof(chat_id), "chatcmpl-%lld",
+             (long long)(esp_timer_get_time() / 1000000LL));
 
     if (!body || !query || !text || !resp || !scratch) {
         fail_json(req, "503 Unavailable", "{\"error\":{\"message\":\"no memory for a request\"}}");
@@ -1050,15 +1251,108 @@ static esp_err_t h_chat(httpd_req_t *req)
             max_tokens = engine_max_new_tokens();
     }
 
+    bool want_stream = false;
+    json_bool(body, "stream", &want_stream);
+
     float  conf = -1.0f;
     uint32_t prefill = 0, decoded = 0, cached = 0;
     double pre_ms = 0.0, dec_ms = 0.0;
     engine_reply rep = { text, NET_TEXT_MAX, &conf, &prefill, &decoded,
-                         &pre_ms, &dec_ms, &cached, (int)max_tokens };
+                         &pre_ms, &dec_ms, &cached, (int)max_tokens, NULL, NULL };
+
+    if (want_stream) {
+        sse_esc = malloc(SSE_ESC_MAX);
+        if (!sse_esc) {
+            fail_json(req, "503 Unavailable",
+                      "{\"error\":{\"message\":\"no memory for a stream\",\"type\":\"server_error\"}}");
+            goto out;
+        }
+        httpd_resp_set_type(req, "text/event-stream");
+        httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+        sse.req = req;
+        sse.raw = text;              /* the engine writes this buffer as it goes;
+                                      * the stream reads what is there */
+        sse.raw_cap = NET_TEXT_MAX;
+        sse.esc = sse_esc;
+        sse.id = chat_id;
+        sse.created = wall_clock_s();
+        sse.t_start = esp_timer_get_time();
+        sse.first_ms = -1;
+        {
+            char open[256];
+            snprintf(open, sizeof(open),
+                     "{\"id\":\"%s\",\"object\":\"chat.completion.chunk\",\"created\":%lld,"
+                     "\"model\":\"%s\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},"
+                     "\"finish_reason\":null}]}",
+                     chat_id, sse.created, engine_model_name());
+            if (!sse_event(req, open))
+                goto out;
+        }
+        rep.on_token = sse_token_cb;
+        rep.on_token_ud = &sse;
+    }
 
     if (!engine_generate_turns(tv, turns, &rep, request_lane(req))) {
-        fail_json(req, "503 Unavailable",
-                  "{\"error\":{\"message\":\"engine busy or model not ready\",\"type\":\"server_error\"}}");
+        if (want_stream)
+            sse_done(req);
+        else
+            fail_json(req, "503 Unavailable",
+                      "{\"error\":{\"message\":\"engine busy or model not ready\",\"type\":\"server_error\"}}");
+        goto out;
+    }
+
+    if (want_stream) {
+        /* Flush what is left, then the two closing events: the parsed calls with
+         * the reason it stopped, and the numbers a client would have got from a
+         * non-streaming reply. */
+        sse_scan(&sse, strlen(text));
+
+        char *calls = scratch + NET_MARK_MAX;
+        bool sb_ok = tag_region(text, CALL_OPEN, CALL_CLOSE, calls, NET_MARK_MAX) != NULL &&
+                     strchr(calls, '{') != NULL;
+        const char *s_finish = sb_ok ? "tool_calls"
+                         : ((long)decoded >= max_tokens) ? "length" : "stop";
+        sb_t fs = { resp, NET_RESP_MAX, 0, false };
+        char part[256];
+
+        snprintf(part, sizeof(part),
+                 "{\"id\":\"%s\",\"object\":\"chat.completion.chunk\",\"created\":%lld,"
+                 "\"model\":\"%s\",\"choices\":[{\"index\":0,\"delta\":{",
+                 chat_id, sse.created, engine_model_name());
+        sb_add(&fs, part);
+        if (sb_ok) {
+            emit_tool_calls(&fs, calls,
+                            scratch + 2 * NET_MARK_MAX + NET_TEXT_MAX + 1024, false);
+        }
+        snprintf(part, sizeof(part), "},\"finish_reason\":\"%s\"}]}", s_finish);
+        sb_add(&fs, part);
+        if (fs.over) {
+            /* The parsed calls did not fit in the same room a non-streaming
+             * reply would have used. Their text was already sent as it was
+             * produced, so what a client still needs is why it stopped. */
+            snprintf(resp, NET_RESP_MAX,
+                     "{\"id\":\"%s\",\"object\":\"chat.completion.chunk\",\"created\":%lld,"
+                     "\"model\":\"%s\",\"choices\":[{\"index\":0,\"delta\":{},"
+                     "\"finish_reason\":\"%s\"}]}",
+                     chat_id, sse.created, engine_model_name(), s_finish);
+        }
+        sse_event(req, resp);
+        snprintf(resp, NET_RESP_MAX,
+                 "{\"id\":\"%s\",\"object\":\"chat.completion.chunk\",\"created\":%lld,"
+                 "\"model\":\"%s\",\"choices\":[],\"usage\":{\"prompt_tokens\":%u,"
+                 "\"completion_tokens\":%u,\"total_tokens\":%u,"
+                 "\"prompt_tokens_details\":{\"cached_tokens\":%u}},"
+                 "\"confidence\":%.4f,\"timings\":{\"first_token_ms\":%ld,"
+                 "\"prefill_ms\":%.0f,\"decode_ms\":%.0f,"
+                 "\"decode_tokens_per_second\":%.2f}}",
+                 chat_id, sse.created, engine_model_name(),
+                 (unsigned)prefill, (unsigned)decoded, (unsigned)(prefill + decoded),
+                 (unsigned)cached, conf,
+                 sse.first_ms < 0 ? (long)0 : sse.first_ms,
+                 pre_ms, dec_ms,
+                 dec_ms > 0.0 ? (double)decoded / (dec_ms / 1000.0) : 0.0);
+        sse_event(req, resp);
+        sse_done(req);
         goto out;
     }
 
@@ -1107,7 +1401,7 @@ static esp_err_t h_chat(httpd_req_t *req)
     if (has_calls) {
         size_t mark = s.n;
         if (emit_tool_calls(&s, calls,
-                            scratch + 2 * NET_MARK_MAX + NET_TEXT_MAX) == 0) {
+                            scratch + 2 * NET_MARK_MAX + NET_TEXT_MAX, true) == 0) {
             s.n = mark;           /* roll an incomplete key back */
             s.p[s.n] = 0;
             s.over = false;
@@ -1133,6 +1427,7 @@ static esp_err_t h_chat(httpd_req_t *req)
     send_json(req, &s);
 
 out:
+    free(sse_esc);
     heap_caps_free(scratch);
     heap_caps_free(body);
     heap_caps_free(query);
@@ -1141,10 +1436,24 @@ out:
     return rv;
 }
 
+/* The demo page, held in flash by target_add_binary_data in main/CMakeLists.txt:
+ * no internet, no CDN, nothing to install - the browser gets the same bytes the
+ * repository has. */
+extern const char _binary_index_html_start[];
+extern const char _binary_index_html_end[];
+
 static esp_err_t h_index(httpd_req_t *req)
 {
-    char text[640];
-    char ports[64];
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    return httpd_resp_send(req, _binary_index_html_start,
+                           (size_t)(_binary_index_html_end - _binary_index_html_start));
+}
+
+/* The same information in text, for someone at a terminal rather than a browser. */
+static esp_err_t h_endpoints(httpd_req_t *req)
+{
+    char text[1024];
+    char ports[32];
     int  lanes = net_lanes();
     int  base  = CONFIG_NEEDLE_HTTP_PORT;
 
@@ -1155,13 +1464,16 @@ static esp_err_t h_index(httpd_req_t *req)
 
     snprintf(text, sizeof(text),
              "needle2 on ESP32-P4. Endpoints:\n"
-             "  GET  /health\n"
-             "  GET  /v1/models\n"
+             "  GET  /                     the demo page (also a live metrics panel)\n"
+             "  GET  /endpoints            this list\n"
+             "  GET  /health               status, version, free memory\n"
+             "  GET  /v1/models            the model and the tools it can call\n"
              "  POST /v1/chat/completions  "
-             "{\"messages\":[{\"role\":\"user\",\"content\":\"...\"}],\"max_tokens\":64}\n"
+             "{\"messages\":[{\"role\":\"user\",\"content\":\"...\"}],\"max_tokens\":64,\"stream\":false}\n"
              "Earlier user and assistant turns are read as well: a port keeps the "
              "conversation decoded on it, so a follow-up turn pays only for its "
-             "new tokens.\n"
+             "new tokens. With \"stream\": true the answer arrives as "
+             "chat.completion.chunk events.\n"
              "Answering on port %s. A request uses both cores when it is the only "
              "one in flight; two requests, one per port, are served at the same time.\n",
              ports);
@@ -1192,6 +1504,7 @@ static bool start_lane(int lane)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     httpd_uri_t uris[] = {
         { .uri = "/",                 .method = HTTP_GET,  .handler = h_index,   .user_ctx = NULL },
+        { .uri = "/endpoints",       .method = HTTP_GET,  .handler = h_endpoints, .user_ctx = NULL },
         { .uri = "/health",          .method = HTTP_GET,  .handler = h_health,   .user_ctx = NULL },
         { .uri = "/v1/models",      .method = HTTP_GET,  .handler = h_models,   .user_ctx = NULL },
         { .uri = "/v1/chat/completions", .method = HTTP_POST, .handler = h_chat,
